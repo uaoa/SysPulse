@@ -1,5 +1,7 @@
 import Darwin
 import Foundation
+import IOKit
+import IOKit.ps
 
 /// Метрики машини: процесор, памʼять, своп, черга до процесора.
 ///
@@ -10,10 +12,11 @@ import Foundation
 struct SystemSnapshot: Sendable {
   var cpuTotal: Double = 0  // 0…1, усі ядра разом
   var perCore: [Double] = []
-  var performanceCores: Int = 0
-  /// Навантаження P-ядер окремо: саме вони визначають, чи «тягне» машина.
+  /// Навантаження P-ядер окремо: саме вони визначають, чи "тягне" машина.
   var cpuPerformance: Double = 0
   var cpuEfficiency: Double = 0
+  /// Для кожного ядра з `perCore`: продуктивне (P) чи енергоефективне (E).
+  var coreIsPerformance: [Bool] = []
 
   var memUsed: UInt64 = 0
   var memTotal: UInt64 = 0
@@ -24,17 +27,22 @@ struct SystemSnapshot: Sendable {
   var swapUsed: UInt64 = 0
   var swapTotal: UInt64 = 0
   /// Скільки сторінок пішло на диск від попереднього знімка. Саме це, а не
-  /// «свопу зайнято», означає, що система гальмує прямо зараз: зайнятий своп
+  /// "свопу зайнято", означає, що система гальмує прямо зараз: зайнятий своп
   /// може бути давнім і не заважати.
   var swapOutsPerSec: Double = 0
 
   var loadAverage: (Double, Double, Double) = (0, 0, 0)
-  var processCount: Int = 0
-  /// Скільки з них ми можемо оглянути (решта — служби root).
-  var inspectableCount: Int = 0
-  var threadCount: Int = 0
+  /// Оцінка самого ядра macOS: 1 - вистачає, 2 - тісно, 4 - критично. Точніша за відсоток зайнятого: macOS
+  /// навмисно тримає памʼять заповненою.
+  var pressureLevel: Int = 1
 
-  var memPressure: Double { memTotal == 0 ? 0 : Double(memUsed) / Double(memTotal) }
+  var diskTotal: UInt64 = 0
+  var diskFree: UInt64 = 0
+  var diskUsedShare: Double { diskTotal == 0 ? 0 : 1 - Double(diskFree) / Double(diskTotal) }
+  /// Нижче цього черга AOA вже не починає збірок (`AOA_HEAVY_MIN_DISK_GB`).
+  var diskFull: Bool { diskTotal > 0 && diskFree < 6 * 1_073_741_824 }
+
+  var memUsedShare: Double { memTotal == 0 ? 0 : Double(memUsed) / Double(memTotal) }
   var swapPressure: Double { swapTotal == 0 ? 0 : Double(swapUsed) / Double(swapTotal) }
   /// Черга на ядро: 1.0 = процесор рівно завантажений, більше — процеси чекають.
   var loadPerCore: Double {
@@ -49,14 +57,13 @@ final class SystemMetrics {
   private var previousSwapOuts: UInt64 = 0
   private var previousSwapTime: Date?
   private let coreCount: Int
-  private let perfCoreCount: Int
+  private let coreIsPerformance: [Bool]
   private let pageSize: UInt64
   private let memTotal: UInt64
 
   init() {
     coreCount = Self.sysctlInt("hw.logicalcpu") ?? ProcessInfo.processInfo.processorCount
-    // На Apple Silicon перші ядра — продуктивні (P), далі енергоефективні (E).
-    perfCoreCount = Self.sysctlInt("hw.perflevel0.logicalcpu") ?? coreCount
+    coreIsPerformance = Self.coreTypes(count: coreCount)
     var ps: vm_size_t = 0
     host_page_size(mach_host_self(), &ps)
     pageSize = UInt64(ps)
@@ -70,13 +77,57 @@ final class SystemMetrics {
     return Int(value)
   }
 
+  private static func sysctlInt32(_ name: String) -> Int? {
+    var value: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    guard sysctlbyname(name, &value, &size, nil, 0) == 0 else { return nil }
+    return Int(value)
+  }
+
+  /// Тип кожного ядра з дерева пристроїв. Порядок залежить від чипа (на M4 Pro першими йдуть E-ядра), тож
+  /// вгадувати його не можна.
+  private static func coreTypes(count: Int) -> [Bool] {
+    var types = [Bool](repeating: true, count: count)
+    let cpus = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus")
+    guard cpus != 0 else { return types }
+    defer { IOObjectRelease(cpus) }
+    var iterator: io_iterator_t = 0
+    guard IORegistryEntryGetChildIterator(cpus, "IODeviceTree", &iterator) == KERN_SUCCESS else { return types }
+    defer { IOObjectRelease(iterator) }
+    while case let core = IOIteratorNext(iterator), core != 0 {
+      defer { IOObjectRelease(core) }
+      let property = { (key: String) in
+        IORegistryEntryCreateCFProperty(core, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+      }
+      guard let id = (property("logical-cpu-id") as? NSNumber)?.intValue, types.indices.contains(id),
+        let type = property("cluster-type") as? Data
+      else { continue }
+      types[id] = type.first != UInt8(ascii: "E")
+    }
+    return types
+  }
+
+  /// Чи ноут зараз на батареї.
+  static func onBattery() -> Bool {
+    guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+      let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue()
+    else { return false }
+    return source as String == kIOPSBatteryPowerValue
+  }
+
   func collect() -> SystemSnapshot {
     var snap = SystemSnapshot()
-    snap.performanceCores = perfCoreCount
+    snap.coreIsPerformance = coreIsPerformance
+    snap.pressureLevel = Self.sysctlInt32("kern.memorystatus_vm_pressure_level") ?? 1
     snap.memTotal = memTotal
     collectCPU(into: &snap)
     collectMemory(into: &snap)
     collectSwap(into: &snap)
+    var disk = statfs()
+    if statfs("/System/Volumes/Data", &disk) == 0 {
+      snap.diskTotal = UInt64(disk.f_blocks) * UInt64(disk.f_bsize)
+      snap.diskFree = UInt64(disk.f_bavail) * UInt64(disk.f_bsize)
+    }
 
     var load = [Double](repeating: 0, count: 3)
     if getloadavg(&load, 3) == 3 {
@@ -131,7 +182,7 @@ final class SystemMetrics {
       let busy = total > 0 ? (Double(user) + Double(system) + Double(nice)) / total : 0
       snap.perCore.append(busy)
       busySum += busy
-      if index < perfCoreCount {
+      if coreIsPerformance.indices.contains(index), coreIsPerformance[index] {
         perfSum += busy
         perfN += 1
       } else {
@@ -158,10 +209,13 @@ final class SystemMetrics {
     snap.memWired = UInt64(stats.wire_count) * pageSize
     snap.memCompressed = UInt64(stats.compressor_page_count) * pageSize
     snap.memCached = UInt64(stats.external_page_count) * pageSize
-    // «Зайнято» рахуємо як у Activity Monitor: активні + стиснуті + wired,
+    // "Зайнято" рахуємо як у Activity Monitor: активні + стиснуті + wired,
     // без файлового кешу — він віддається системі на першу вимогу.
-    let appMemory = UInt64(stats.internal_page_count - stats.purgeable_count) * pageSize
+    let app = UInt64(stats.internal_page_count)
+    let purgeable = UInt64(stats.purgeable_count)
+    let appMemory = (app > purgeable ? app - purgeable : 0) * pageSize
     snap.memUsed = appMemory + snap.memWired + snap.memCompressed
+    collectSwapRate(swapOuts: stats.swapouts, into: &snap)
   }
 
   private func collectSwap(into snap: inout SystemSnapshot) {
@@ -171,19 +225,11 @@ final class SystemMetrics {
       snap.swapUsed = usage.xsu_used
       snap.swapTotal = usage.xsu_total
     }
+  }
 
-    // Темп свопінгу: різниця лічильника сторінок, вивантажених на диск.
-    var stats = vm_statistics64()
-    var count = mach_msg_type_number_t(
-      MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
-    let ok = withUnsafeMutablePointer(to: &stats) {
-      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-        host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
-      }
-    }
-    guard ok == KERN_SUCCESS else { return }
+  /// Темп свопінгу: різниця лічильника сторінок, вивантажених на диск.
+  private func collectSwapRate(swapOuts: UInt64, into snap: inout SystemSnapshot) {
     let now = Date()
-    let swapOuts = stats.swapouts
     if let previousTime = previousSwapTime, swapOuts >= previousSwapOuts {
       let elapsed = now.timeIntervalSince(previousTime)
       if elapsed > 0.1 {

@@ -28,6 +28,8 @@ enum MenuBarMode: String, CaseIterable, Identifiable {
 /// `@AppStorage` пише в UserDefaults — цього досить: налаштувань одиниці,
 /// окремий файл конфігурації був би зайвою сутністю.
 @MainActor
-final class Settings: ObservableObject {
+final class AppSettings: ObservableObject {
   @AppStorage("menuBarMode") var menuBarMode: MenuBarMode = .both
+  /// Ядра, склад памʼяті, порти й PID - лише кому треба.
+  @AppStorage("showDetails") var showDetails = false
 }

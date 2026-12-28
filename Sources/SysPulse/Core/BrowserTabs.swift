@@ -104,7 +104,7 @@ enum BrowserTabs {
     return run(script) == "ok"
   }
 
-  /// Закрити вкладку. Chrome лишає її у «нещодавно закритих», тож дію можна
+  /// Закрити вкладку. Chrome лишає її у "нещодавно закритих", тож дію можна
   /// скасувати самим браузером — тому окремого підтвердження тут немає.
   @discardableResult
   static func close(_ tab: Tab) -> Bool {
@@ -135,7 +135,7 @@ enum BrowserTabs {
     var error: NSDictionary?
     let result = script.executeAndReturnError(&error)
     // Помилка тут — це або відмова в дозволі, або Chrome не запущено;
-    // і те, і те означає «показати нічого», а не аварію.
+    // і те, і те означає "показати нічого", а не аварію.
     guard error == nil else { return nil }
     return result.stringValue
   }

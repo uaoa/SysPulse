@@ -2,7 +2,7 @@ import Foundation
 
 /// Які теки відкриті у VS Code.
 ///
-/// «Code Helper (Renderer) × 12» не пояснює нічого; «VS Code · SysPulse» —
+/// "Code Helper (Renderer) × 12" не пояснює нічого; "VS Code · SysPulse" —
 /// пояснює все. Заголовок вікна через Accessibility тут ненадійний: дозвіл
 /// дають рідко, і без нього підпис просто зникає.
 ///

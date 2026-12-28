@@ -22,8 +22,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>SysPulse</string>
   <key>CFBundleDisplayName</key><string>SysPulse</string>
   <key>CFBundleIdentifier</key><string>com.zakharii.syspulse</string>
-  <key>CFBundleVersion</key><string>1.0</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>2.0</string>
+  <key>CFBundleShortVersionString</key><string>2.0</string>
   <key>CFBundleExecutable</key><string>SysPulse</string>
   <key>CFBundleIconFile</key><string>SysPulse</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -31,17 +31,22 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <!-- Лише menu bar: без іконки в Dock і без пункту в перемикачі вікон. -->
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
-  <!-- Пояснення в системному запиті: навіщо додатку доступ до вікон. -->
-  <!-- Без цього ключа macOS мовчки відмовляє в AppleScript до Chrome. -->
+  <!-- Без цих пояснень macOS мовчки відмовляє. -->
   <key>NSAppleEventsUsageDescription</key>
   <string>Щоб показувати список відкритих вкладок Chrome.</string>
-  <key>NSAccessibilityUsageDescription</key>
-  <string>Щоб показувати, що саме відкрито у застосунках: назви вкладок, чатів і файлів поруч із процесами.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Проєкт AOA лежить на робочому столі: звідси видно хід рендеру відео й автовикладки, а ще скільки місця займають теки.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Щоб порахувати, скільки місця займають документи.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Щоб порахувати, скільки місця займають завантаження.</string>
 </dict>
 </plist>
 PLIST
 
-# Підпис локальним сертифікатом: без нього macOS щоразу питатиме дозвіл,
-# а SMAppService (автозапуск) взагалі не працює для непідписаного бандла.
-codesign --force --deep --sign - "$APP" 2>/dev/null || echo "УВАГА: не вдалось підписати"
+# Сталий підпис: дозволи macOS привʼязані до нього. Одноразовий (`--sign -`) змінюється з кожною збіркою, і вже
+# наданий дозвіл перестає діяти, хоча в Системних налаштуваннях він увімкнений.
+IDENTITY="${SYSPULSE_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Developer ID Application|Apple Development/ { print $2; exit }')}"
+codesign --force --sign "${IDENTITY:--}" "$APP"
+[ -n "$IDENTITY" ] || echo "УВАГА: сертифіката немає, підпис одноразовий - дозволи macOS доведеться давати після кожної збірки"
 echo "Готово: $APP"

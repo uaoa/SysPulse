@@ -7,10 +7,11 @@ struct ListeningPort: Identifiable, Sendable {
   let port: UInt16
   let pid: Int32
   let processName: String
-  var label: String?
-  /// Пояснення за номером порту («Next.js dev»), якщо порт відомий.
+  /// Проєкт чи застосунок, якому порт належить.
+  let owner: String
+  /// Пояснення за номером порту ("Next.js dev"), якщо порт відомий.
   var meaning: String?
-  var runtime: TimeInterval = 0
+  let started: Date
   var loopbackOnly: Bool = false
 }
 
@@ -23,6 +24,20 @@ struct ListeningPort: Identifiable, Sendable {
 /// Викликається РІДШЕ за метрики (порти змінюються повільно), а на вимогу
 /// користувача оновлюється миттєво.
 enum PortScanner {
+
+  /// Відомі порти: показуємо зміст, а не номер.
+  private static func meaning(_ port: UInt16) -> String? {
+    switch port {
+    case 3000, 3001: return "Next.js"
+    case 3100: return "Стенд Playwright"
+    case 5432: return "PostgreSQL"
+    case 6379: return "Redis"
+    case 5555: return "Prisma Studio"
+    case 6432: return "PgBouncer"
+    case 9222: return "Chrome DevTools"
+    default: return nil
+    }
+  }
 
   static func scan(processes: [ProcessInfo_]) -> [ListeningPort] {
     var result: [ListeningPort] = []
@@ -47,7 +62,7 @@ enum PortScanner {
         guard size > 0, socketInfo.psi.soi_kind == SOCKINFO_TCP else { continue }
 
         let tcp = socketInfo.psi.soi_proto.pri_tcp
-        // 1 = TCPS_LISTEN: саме «слухає», а не встановлене зʼєднання.
+        // 1 = TCPS_LISTEN: саме "слухає", а не встановлене зʼєднання.
         guard tcp.tcpsi_state == 1 else { continue }
 
         let port = UInt16(bigEndian: UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport))
@@ -64,9 +79,9 @@ enum PortScanner {
             port: port,
             pid: proc.pid,
             processName: proc.name,
-            label: proc.label,
-            meaning: Identifier.portMeaning(port),
-            runtime: proc.runtime,
+            owner: ProcessNames.project(of: proc) ?? proc.identity.app,
+            meaning: meaning(port),
+            started: proc.started,
             loopbackOnly: loopback))
       }
     }

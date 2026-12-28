@@ -1,39 +1,39 @@
 import ServiceManagement
 import SwiftUI
 
-/// SysPulse — монітор ресурсів, який сам ресурсів не споживає.
-///
-/// Додаток живе лише в menu bar (`.menuBarExtra`), іконки в Dock немає:
-/// `LSUIElement` у Info.plist. Автозапуск при вході вмикається через
-/// `SMAppService` — без сторонніх агентів і скриптів.
+/// Звичайний запуск - додаток у menu bar; `SysPulse --status` друкує те саме в термінал і виходить.
 @main
-struct SysPulseApp: App {
-  @StateObject private var monitor = Monitor()
-  @StateObject private var settings = Settings()
-
-  var body: some Scene {
-    MenuBarExtra {
-      DetailView(monitor: monitor, settings: settings)
-    } label: {
-      MenuBarLabel(monitor: monitor, settings: settings)
+enum Main {
+  @MainActor
+  static func main() {
+    if CommandLine.arguments.contains("--status") {
+      StatusCommand.run()
+    } else {
+      SysPulseApp.main()
     }
-    .menuBarExtraStyle(.window)
   }
 }
 
-/// Автозапуск при вході. Вмикається один раз при першому старті; далі
-/// користувач керує ним у Системних налаштуваннях.
+struct SysPulseApp: App {
+  @StateObject private var monitor = Monitor()
+  @StateObject private var settings = AppSettings()
+  @StateObject private var disk = DiskUsage()
+
+  var body: some Scene {
+    MenuBarExtra {
+      DetailView(monitor: monitor, settings: settings, disk: disk)
+    } label: {
+      MenuBarLabel(state: monitor.menuBar, settings: settings)
+    }
+    .menuBarExtraStyle(.window)
+
+    Settings { SettingsWindow(settings: settings) }
+  }
+}
+
+/// Автозапуск при вході через SMAppService - без сторонніх агентів і скриптів.
 enum LaunchAtLogin {
-  static var isEnabled: Bool {
-    SMAppService.mainApp.status == .enabled
-  }
-
-  static func enable() {
-    guard SMAppService.mainApp.status != .enabled else { return }
-    try? SMAppService.mainApp.register()
-  }
-
-  static func disable() {
-    try? SMAppService.mainApp.unregister()
-  }
+  static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
+  static func enable() { try? SMAppService.mainApp.register() }
+  static func disable() { try? SMAppService.mainApp.unregister() }
 }

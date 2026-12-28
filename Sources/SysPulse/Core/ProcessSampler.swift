@@ -1,158 +1,225 @@
 import Darwin
 import Foundation
 
+/// Те, що не змінюється за життя процесу. Розпізнавання рядків - найдорожча частина кроку, тож робимо його раз.
+final class ProcessIdentity: Sendable {
+  /// Аргументи запуску; порожньо, коли ядро їх не віддає.
+  let argv: [String]
+  /// Повний шлях до бінарника.
+  let path: String
+  let cwd: String?
+  /// Яка це робота; nil - звичайний процес.
+  let match: JobClassifier.Match?
+  /// Застосунок чи служба, якій належить процес.
+  let app: String
+
+  init(name: String, argv: [String], path: String, cwd: String?) {
+    self.argv = argv
+    self.path = path
+    self.cwd = cwd
+    match = JobClassifier.match(name: name, argv: argv, path: path, cwd: cwd)
+    app = ProcessNames.app(name: name, path: path.isEmpty ? (argv.first ?? "") : path)
+  }
+}
+
 /// Один процес у знімку.
 struct ProcessInfo_: Identifiable, Sendable {
   var id: Int32 { pid }
   let pid: Int32
   let ppid: Int32
   let name: String
-  /// Скільки памʼяті процес реально тримає в RAM.
-  let rss: UInt64
-  /// Частка ядра за час від попереднього знімка (0…1 на ядро, може бути >1).
+  /// Памʼять як у Activity Monitor (`phys_footprint`): зі стиснутим і без спільних бібліотек, які RSS рахує
+  /// кожному процесу окремо.
+  let memory: UInt64
+  /// Ядер зайнято від попереднього знімка: 1.0 = одне ядро повністю.
   var cpu: Double
-  let threads: Int
+  /// Процесорний час за все життя, секунди.
+  var cpuTime: TimeInterval = 0
   let started: Date
-  /// Аргументи читаються ЛИШЕ на вимогу (кнопка «деталі»): це найдорожча
-  /// частина збору, ~0.1 мс на процес, і в фоні вона не потрібна.
-  var command: String?
-  /// Людська назва: «Claude Code · AOA», «next dev · AOA», «Chrome».
-  var label: String?
-  /// До якої групи належить (для згортання 17 рядків Claude в один).
-  var group: String?
-  /// Порти, які процес слухає.
-  var ports: [UInt16] = []
+  let identity: ProcessIdentity
 
-  var runtime: TimeInterval { Date().timeIntervalSince(started) }
+  func runtime(at now: Date) -> TimeInterval { max(0, now.timeIntervalSince(started)) }
 }
 
 /// Збирач процесів.
 ///
-/// Один `sysctl(KERN_PROC_ALL)` дає всі процеси разом із часом старту й ppid,
-/// далі по кожному `proc_pidinfo` за RSS і тактами процесора. Замір на цій
-/// машині: 602 процеси за 0.7 мс, тобто 0.037% ядра при кроці 2 с. Для
-/// порівняння, один запуск `ps` коштує дорожче за двісті таких циклів.
+/// Один `sysctl(KERN_PROC_ALL)` дає список, далі один `proc_pid_rusage` на процес: памʼять і процесорний час разом.
+/// Аргументи й робоча тека не змінюються за життя процесу, тож читаються один раз і лежать у кеші.
+/// Працює лише при відкритому вікні.
 final class ProcessSampler {
-  /// Попередні такти процесора по кожному pid: CPU — це різниця між замірами.
-  private var previousCPU: [Int32: (ticks: UInt64, time: Date)] = [:]
+  private struct Cached {
+    let started: Date
+    let name: String
+    let identity: ProcessIdentity
+    /// Прочитано в перші секунди життя: між fork та exec там ще аргументи батька, тож перечитаємо.
+    let provisional: Bool
+  }
 
-  /// Скільки процесів система не дала оглянути (служби root) — для чесного
-  /// лічильника у вікні.
+  private var previousCPU: [Int32: (started: Date, seconds: Double)] = [:]
+  private var previousTime: Date?
+  private var identities: [Int32: Cached] = [:]
+  private var table: [kinfo_proc] = []
+
+  /// Скільки процесів система не дала оглянути (служби root).
   private(set) var systemOnly = 0
+
+  /// Секунд в одній одиниці лічильника. На Apple Silicon одиниця - 125/3 нс, а не наносекунда: без множника
+  /// завантаження виходить у 42 рази меншим за справжнє.
+  static let secondsPerTick: Double = {
+    var timebase = mach_timebase_info_data_t()
+    mach_timebase_info(&timebase)
+    return Double(timebase.numer) / Double(max(1, timebase.denom)) / 1_000_000_000
+  }()
 
   func sample() -> [ProcessInfo_] {
     systemOnly = 0
-    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
-    var length = 0
-    guard sysctl(&mib, 4, nil, &length, nil, 0) == 0, length > 0 else { return [] }
-
-    let capacity = length / MemoryLayout<kinfo_proc>.stride
-    var procs = [kinfo_proc](repeating: kinfo_proc(), count: capacity)
-    guard sysctl(&mib, 4, &procs, &length, nil, 0) == 0 else { return [] }
-    let count = min(capacity, length / MemoryLayout<kinfo_proc>.stride)
-
+    let count = readTable()
     let now = Date()
+    let elapsed = previousTime.map { now.timeIntervalSince($0) } ?? 0
     var result: [ProcessInfo_] = []
     result.reserveCapacity(count)
-    var seen = Set<Int32>(minimumCapacity: count)
+    var cpuNow: [Int32: (started: Date, seconds: Double)] = [:]
+    cpuNow.reserveCapacity(count)
+    var known: [Int32: Cached] = [:]
+    known.reserveCapacity(count)
 
     for index in 0..<count {
-      let proc = procs[index]
-      let pid = proc.kp_proc.p_pid
+      let pid = table[index].kp_proc.p_pid
       guard pid > 0 else { continue }
-      seen.insert(pid)
-
-      var task = proc_taskallinfo()
-      let size = proc_pidinfo(
-        pid, PROC_PIDTASKALLINFO, 0, &task, Int32(MemoryLayout<proc_taskallinfo>.size))
-      // Системні служби від root деталей не віддають (~190 процесів з 660).
-      // Це не помилка: своїх процесів, заради яких додаток і потрібен, це не
-      // стосується. Але рахувати їх треба, інакше «процесів у системі» бреше.
-      guard size > 0 else {
+      guard let usage = Self.usage(pid) else {
         systemOnly += 1
         continue
       }
+      let start = table[index].kp_proc.p_un.__p_starttime
+      let started = Date(
+        timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
+      let name = Self.string(table[index].kp_proc.p_comm)
+      let seconds = Double(usage.ri_user_time &+ usage.ri_system_time) * Self.secondsPerTick
 
-      // Такти процесора: user + system, у наносекундах через mach-одиниці.
-      let ticks = task.ptinfo.pti_total_user &+ task.ptinfo.pti_total_system
       var cpu = 0.0
-      if let previous = previousCPU[pid] {
-        let elapsed = now.timeIntervalSince(previous.time)
-        if elapsed > 0.05, ticks >= previous.ticks {
-          cpu = Double(ticks - previous.ticks) / (elapsed * 1_000_000_000)
-        }
+      if elapsed > 0.05, let before = previousCPU[pid], before.started == started {
+        cpu = max(0, seconds - before.seconds) / elapsed
+      } else if elapsed > 0.05, started > previousTime ?? now {
+        // Народився між замірами: увесь його час припадає на цей проміжок.
+        cpu = seconds / elapsed
       }
-      previousCPU[pid] = (ticks, now)
+      cpuNow[pid] = (started, seconds)
 
-      let comm = proc.kp_proc.p_comm
-      let name = withUnsafePointer(to: comm) {
-        $0.withMemoryRebound(to: CChar.self, capacity: MemoryLayout.size(ofValue: comm)) {
-          String(cString: $0)
-        }
+      let entry: Cached
+      if let cached = identities[pid], cached.started == started, cached.name == name, !cached.provisional {
+        entry = cached
+      } else {
+        let arguments = Self.arguments(pid)
+        entry = Cached(
+          started: started, name: name,
+          identity: ProcessIdentity(
+            name: name, argv: arguments?.argv ?? [], path: arguments?.path ?? "", cwd: Self.workingDirectory(pid)),
+          provisional: now.timeIntervalSince(started) < 3)
       }
-      let start = Date(
-        timeIntervalSince1970: Double(proc.kp_proc.p_un.__p_starttime.tv_sec)
-          + Double(proc.kp_proc.p_un.__p_starttime.tv_usec) / 1_000_000)
+      known[pid] = entry
 
       result.append(
         ProcessInfo_(
-          pid: pid,
-          ppid: proc.kp_eproc.e_ppid,
-          name: name,
-          rss: task.ptinfo.pti_resident_size,
-          cpu: cpu,
-          threads: Int(task.ptinfo.pti_threadnum),
-          started: start,
-          command: nil,
-          label: nil,
-          group: nil))
+          pid: pid, ppid: table[index].kp_eproc.e_ppid, name: name, memory: usage.ri_phys_footprint,
+          cpu: cpu, cpuTime: seconds, started: started, identity: entry.identity))
     }
-
-    // Прибираємо померлі процеси, щоб словник не ріс нескінченно.
-    if previousCPU.count > seen.count * 2 {
-      previousCPU = previousCPU.filter { seen.contains($0.key) }
-    }
+    previousCPU = cpuNow
+    previousTime = now
+    identities = known
     return result
   }
 
-  /// Повний рядок запуску процесу. Дорого (`KERN_PROCARGS2` копіює буфер),
-  /// тому викликається лише для процесів, які реально показуємо, або на вимогу.
-  static func commandLine(_ pid: Int32) -> String? {
+  /// Вікно закрили: старий замір не годиться для різниці, а буфер і кеш памʼяті не варті.
+  func reset() {
+    previousCPU = [:]
+    previousTime = nil
+    identities = [:]
+    table = []
+  }
+
+  private func readTable() -> Int {
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+    let stride = MemoryLayout<kinfo_proc>.stride
+    // Між двома викликами процесів може побільшати: беремо із запасом і пробуємо ще раз.
+    for _ in 0..<3 {
+      var length = 0
+      guard sysctl(&mib, 4, nil, &length, nil, 0) == 0, length > 0 else { return 0 }
+      let needed = length / stride + 64
+      if table.count < needed { table = [kinfo_proc](repeating: kinfo_proc(), count: needed) }
+      length = table.count * stride
+      if sysctl(&mib, 4, &table, &length, nil, 0) == 0 { return min(table.count, length / stride) }
+    }
+    return 0
+  }
+
+  private static func usage(_ pid: Int32) -> rusage_info_v4? {
+    var info = rusage_info_v4()
+    let status = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+        proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
+      }
+    }
+    return status == 0 ? info : nil
+  }
+
+  private static func string<T>(_ tuple: T) -> String {
+    withUnsafeBytes(of: tuple) { raw in
+      String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+    }
+  }
+
+  /// Коли стартував процес із цим pid; nil - такого немає. Перед зупинкою звіряємо, що pid досі той самий.
+  static func startTime(_ pid: Int32) -> Date? {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else {
+      return nil
+    }
+    let start = info.kp_proc.p_un.__p_starttime
+    return Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
+  }
+
+  private static func arguments(_ pid: Int32) -> (path: String, argv: [String])? {
     var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
     var length = 0
     guard sysctl(&mib, 3, nil, &length, nil, 0) == 0, length > 4 else { return nil }
     var buffer = [UInt8](repeating: 0, count: length)
     guard sysctl(&mib, 3, &buffer, &length, nil, 0) == 0 else { return nil }
-
-    let argc = Int(buffer.withUnsafeBytes { $0.load(as: Int32.self) })
-    var parts: [String] = []
-    var current: [UInt8] = []
-    for byte in buffer[4..<length] {
-      if byte == 0 {
-        if !current.isEmpty {
-          parts.append(String(decoding: current, as: UTF8.self))
-          current = []
-        }
-      } else {
-        current.append(byte)
-      }
-    }
-    guard !parts.isEmpty else { return nil }
-    // Перший елемент — шлях до бінарника, далі argv; змінні середовища після
-    // argc відкидаємо: там можуть бути токени, і показувати їх не можна.
-    let argv = Array(parts.prefix(max(1, argc)))
-    return argv.joined(separator: " ")
+    return parseArguments(buffer[..<min(length, buffer.count)])
   }
 
-  /// Робоча тека процесу. Для чужих процесів ядро її не віддає без окремих
-  /// прав, тому це лише підказка там, де вона доступна (власні процеси).
-  static func workingDirectory(_ pid: Int32) -> String? {
+  /// Буфер KERN_PROCARGS2: argc, шлях до бінарника, вирівнювання нулями, рівно argc рядків, далі змінні середовища.
+  /// Рахуємо рядки разом із порожніми: інакше замість порожнього аргументу до списку потрапила б змінна
+  /// середовища, а там бувають токени.
+  static func parseArguments(_ raw: ArraySlice<UInt8>) -> (path: String, argv: [String])? {
+    let buffer = Array(raw)
+    guard buffer.count > 4 else { return nil }
+    let argc = buffer.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+    var cursor = 4
+    func next() -> String? {
+      guard cursor < buffer.count else { return nil }
+      let end = buffer[cursor...].firstIndex(of: 0) ?? buffer.count
+      defer { cursor = end + 1 }
+      return String(decoding: buffer[cursor..<end], as: UTF8.self)
+    }
+    guard let path = next() else { return nil }
+    while cursor < buffer.count, buffer[cursor] == 0 { cursor += 1 }
+    var argv: [String] = []
+    for _ in 0..<max(0, argc) {
+      guard let value = next() else { break }
+      argv.append(value)
+    }
+    return (path, argv)
+  }
+
+  /// Робоча тека процесу; чужих процесів ядро не показує.
+  private static func workingDirectory(_ pid: Int32) -> String? {
     var info = proc_vnodepathinfo()
     let size = proc_pidinfo(
       pid, PROC_PIDVNODEPATHINFO, 0, &info, Int32(MemoryLayout<proc_vnodepathinfo>.size))
     guard size > 0 else { return nil }
-    return withUnsafePointer(to: &info.pvi_cdir.vip_path) {
-      $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
-    }
+    let path = string(info.pvi_cdir.vip_path)
+    return path.isEmpty ? nil : path
   }
 }
