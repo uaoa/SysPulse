@@ -32,6 +32,44 @@ private func build(
   Workload(processes: processes, sessions: sessions, aoa: aoa, onBattery: onBattery, now: now)
 }
 
+@Suite struct BreakdownRows {
+  private let work = build(
+    [
+      process(10, ["claude"], cpu: 0.2, memory: 300), process(11, ["claude"], memory: 100),
+      process(13, parent: 10, ["node", "node_modules/.bin/vitest", "run"], cpu: 4, memory: 900),
+      process(90, ["/Applications/Google Chrome.app/x"], cpu: 1, memory: 3000),
+      process(91, ["/Applications/Tiny.app/x"], memory: 10),
+      process(92, ["/System/Library/mds"], cpu: 0.5, memory: 200),
+    ], [session(10, "Оплата"), session(11, "Кімната")])
+
+  @Test func rowsAddUpToTheHeader() {
+    let cpu = Breakdown(work, metric: .cpu, used: 7, format: { "\($0)" }).rows
+    #expect(cpu.map(\.name).first == work.jobs[0].title)
+    #expect(abs(cpu.reduce(0) { $0 + $1.value } - 7) < 0.001)
+    #expect(abs(cpu.first { $0.name == "macOS" }!.value - 1.8) < 0.001)
+
+    let used = Double(6000 * mb)
+    let memory = Breakdown(work, metric: .memory, used: used, format: { "\(Int($0 / Double(mb)))" }).rows
+    #expect(memory.map(\.name) == ["Chrome", "macOS", work.jobs[0].title, "Сесії Claude"])
+    #expect(memory[1].detail == "ядро й служби root 1490, mds 200")
+    #expect(memory[3].detail == "Оплата 300, Кімната 100")
+  }
+
+  /// macOS стискає памʼять, тож сума по процесах буває більшою за зайняте: відʼємного залишку бути не може.
+  @Test func compressedMemoryDoesNotGoNegative() {
+    let rows = Breakdown(work, metric: .memory, used: Double(1000 * mb), format: { "\($0)" }).rows
+    #expect(rows.first { $0.name == "macOS" }?.value == Double(200 * mb))
+  }
+
+  @Test func smallOnesAreFoldedIntoRest() {
+    let many = build((1...12).map { process(Int32($0), ["/Applications/App\($0).app/x"], memory: UInt64(100 + $0)) })
+    let rows = Breakdown(many, metric: .memory, used: 0, format: { "\($0)" }).rows
+    #expect(rows.count == 9)
+    #expect(rows.last?.name == "Решта")
+    #expect(rows.last?.value == Double((101 + 102 + 103 + 104) * mb))
+  }
+}
+
 @Suite struct Attribution {
   @Test func jobIsCountedOnceAndNotInsideItsSession() {
     let work = build(
@@ -263,11 +301,11 @@ private func build(
         process(92, ["/System/Library/x"], cpu: 0.2, memory: 1500),
       ], sessions: sessions, aoa: aoa, onBattery: false, now: now)
     let disk = DiskUsage()
-    for (name, expanded) in [("panel", Set<String>()), ("disk", ["disk"])] {
+    for (name, open) in [("panel", nil), ("cpu", .cpu), ("memory", .memory), ("disk", .disk)] as [(String, Metric?)] {
       for dark in [false, true] {
         let content = PanelContent(
           view: .init(snapshot: snap, work: work, onBattery: name == "disk", measuring: false), monitor: Monitor(),
-          settings: AppSettings(), disk: disk, expanded: expanded)
+          settings: AppSettings(), disk: disk, open: open)
           .frame(width: 380, height: name == "panel" ? 860 : 580).background(Color(nsColor: .windowBackgroundColor))
         try save(content, dark: dark, to: "\(dir)/\(name)-\(dark ? "dark" : "light").png")
       }

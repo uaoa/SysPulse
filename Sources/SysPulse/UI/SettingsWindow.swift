@@ -17,7 +17,7 @@ struct SettingsWindow: View {
           if on { LaunchAtLogin.enable() } else { LaunchAtLogin.disable() }
           launchAtLogin = LaunchAtLogin.isEnabled
         }
-      Toggle("Показувати ядра, порти й PID", isOn: $settings.showDetails)
+      Toggle("Показувати порти й PID", isOn: $settings.showDetails)
     }
     .padding(24)
     .frame(width: 360)

@@ -45,6 +45,21 @@ enum StatusCommand {
     for row in work.sessions { print("  сесія   \(row.session.title) · \(row.session.state) · \(line(row.usage))") }
     for app in work.apps.prefix(8) { print("  решта   \(app.name) ×\(app.members.count) · \(line(app.usage))") }
     for item in work.suggestions { print("  зайве   \(item.title) · \(Format.bytes(item.memory))") }
+    // Шапка й процеси за ту саму секунду, як у вікні: інакше залишок "ядро й служби root" був би випадковим.
+    _ = metrics.collect()
+    _ = sampler.sample()
+    usleep(1_000_000)
+    let same = metrics.collect()
+    let current = Workload(processes: sampler.sample(), sessions: sessions, aoa: aoa, onBattery: onBattery)
+    for (title, metric, used, format) in [
+      ("Процесор", .cpu, same.cpuTotal * cores, { Format.percent($0 / cores) }),
+      ("Памʼять", .memory, Double(same.memUsed), { Format.bytes(UInt64($0)) }),
+    ] as [(String, Metric, Double, (Double) -> String)] {
+      print("\(title), чим зайнято \(format(used)):")
+      for row in Breakdown(current, metric: metric, used: used, format: format).rows {
+        print("  \(format(row.value))  \(row.name)\(row.detail.isEmpty ? "" : " · \(row.detail)")")
+      }
+    }
     print("Диск: вільно \(Format.disk(snapshot.diskFree)) з \(Format.disk(snapshot.diskTotal))")
     if CommandLine.arguments.contains("--disk") {
       for group in DiskGroup.all {

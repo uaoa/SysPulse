@@ -23,25 +23,22 @@ struct Bar: View {
   }
 }
 
-/// Процесор чи памʼять у шапці.
+/// Процесор, памʼять чи диск у шапці.
 struct Gauge: View {
   let symbol: String
   let title: String
   let value: Double
   let detail: String
   let alarm: Bool
-  /// Є що розгорнути; nil - ні.
-  var open: Bool?
+  let open: Bool
 
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 5) {
         Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(.secondary)
         Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
-        if let open {
-          Image(systemName: open ? "chevron.down" : "chevron.right")
-            .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
-        }
+        Image(systemName: open ? "chevron.down" : "chevron.right")
+          .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
       }
       Text(Format.percent(value)).font(.system(size: 22, weight: .semibold)).monospacedDigit()
       Bar(value: value, color: alarm ? .red : .accentColor)

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Вікно з menu bar. Порядок - за питаннями людини: чи все гаразд, що зараз працює і скільки бере, що чекає,
-/// які сесії відкриті, хто займає решту. Рідкісне - за перемикачем "Деталі".
+/// які сесії відкриті, хто займає решту. Клік по блоку шапки показує, чим він зайнятий. Порти й PID - за перемикачем у налаштуваннях.
 struct DetailView: View {
   @ObservedObject var monitor: Monitor
   @ObservedObject var settings: AppSettings
@@ -20,7 +20,9 @@ struct PanelContent: View {
   @ObservedObject var monitor: Monitor
   @ObservedObject var settings: AppSettings
   @ObservedObject var disk: DiskUsage
-  @State var expanded: Set<String> = []
+  /// Який блок шапки розгорнуто; водночас лише один.
+  @State var open: Metric?
+  @State private var expanded: Set<String> = []
   @Environment(\.openSettings) private var openSettings
 
   private var snapshot: SystemSnapshot { view.snapshot }
@@ -31,17 +33,28 @@ struct PanelContent: View {
     VStack(spacing: 0) {
       header.padding(14)
       Divider()
-      ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-          if expanded.contains("disk") { diskSection }
-          jobsSection
-          if !work.queue.isEmpty { queueSection }
-          if !work.sessions.isEmpty { sessionsSection }
-          if !work.suggestions.isEmpty { suggestionsSection }
-          appsSection
-          if settings.showDetails { detailsSection }
+      ScrollViewReader { scroll in
+        ScrollView {
+          VStack(alignment: .leading, spacing: 18) {
+            switch open {
+            case .cpu: cpuSection.id(Metric.cpu)
+            case .memory: memorySection.id(Metric.memory)
+            case .disk: diskSection.id(Metric.disk)
+            case nil: EmptyView()
+            }
+            jobsSection
+            if !work.queue.isEmpty { queueSection }
+            if !work.sessions.isEmpty { sessionsSection }
+            if !work.suggestions.isEmpty { suggestionsSection }
+            appsSection
+            if settings.showDetails { detailsSection }
+          }
+          .padding(14)
         }
-        .padding(14)
+        // Розгорнуте стоїть угорі списку: якщо він прокручений, інакше здалося б, що клік не спрацював.
+        .onChange(of: open) { _, metric in
+          if let metric { scroll.scrollTo(metric, anchor: .top) }
+        }
       }
       Divider()
       footer
@@ -65,31 +78,89 @@ struct PanelContent: View {
         }
       }
       HStack(alignment: .top, spacing: 16) {
-        Gauge(
-          symbol: "cpu", title: "Процесор", value: snapshot.cpuTotal,
-          detail: "черга \(Format.decimal(snapshot.loadAverage.0))",
-          alarm: snapshot.loadPerCore > 1.5
+        gauge(
+          .cpu, symbol: "cpu", title: "Процесор", value: snapshot.cpuTotal,
+          detail: "черга \(Format.decimal(snapshot.loadAverage.0))", alarm: snapshot.loadPerCore > 1.5,
+          help: "Показати, чим зайнятий процесор. Черга - скільки процесів хочуть його одночасно: більше за \(cores) - хтось чекає."
         )
-        .help("Скільки процесів хочуть процесор одночасно. Ядер \(cores): більше за це число - хтось чекає.")
-        Gauge(
-          symbol: "memorychip", title: "Памʼять", value: snapshot.memUsedShare,
+        gauge(
+          .memory, symbol: "memorychip", title: "Памʼять", value: snapshot.memUsedShare,
           detail: "\(Format.bytes(snapshot.memUsed)) з \(Format.bytes(snapshot.memTotal))",
-          alarm: snapshot.pressureLevel >= 4 || snapshot.swapOutsPerSec > 200)
-        Button {
-          toggle("disk")
-          if expanded.contains("disk") { disk.open() }
-        } label: {
-          Gauge(
-            symbol: "internaldrive", title: "Диск", value: snapshot.diskUsedShare,
-            detail: "вільно \(Format.disk(snapshot.diskFree))", alarm: snapshot.diskFull,
-            open: expanded.contains("disk")
-          )
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Показати, чим зайнятий диск")
+          alarm: snapshot.pressureLevel >= 4 || snapshot.swapOutsPerSec > 200, help: "Показати, чим зайнята памʼять")
+        gauge(
+          .disk, symbol: "internaldrive", title: "Диск", value: snapshot.diskUsedShare,
+          detail: "вільно \(Format.disk(snapshot.diskFree))", alarm: snapshot.diskFull,
+          help: "Показати, чим зайнятий диск")
       }
     }
+  }
+
+  private func gauge(
+    _ metric: Metric, symbol: String, title: String, value: Double, detail: String, alarm: Bool, help: String
+  ) -> some View {
+    Button {
+      open = open == metric ? nil : metric
+      if open == .disk { disk.open() }
+    } label: {
+      Gauge(symbol: symbol, title: title, value: value, detail: detail, alarm: alarm, open: open == metric)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help(help)
+  }
+
+  // ── Чим зайнято ────────────────────────────────────────────────────────
+
+  private var cpuSection: some View {
+    let share = { (value: Double) in value / Double(max(1, cores)) }
+    let format = { (value: Double) in
+      share(value) < 0.01 ? "<1%" : Format.percent(share(value))
+    }
+    return VStack(alignment: .leading, spacing: 10) {
+      SectionTitle(text: "Чим зайнятий процесор")
+      if view.measuring {
+        Text("Рахує…").font(.system(size: 10)).foregroundStyle(.secondary)
+      } else {
+        ForEach(Breakdown(work, metric: .cpu, used: snapshot.cpuTotal * Double(cores), format: format).rows) { row in
+          usageRow(row.name, value: format(row.value), share: share(row.value), detail: row.detail)
+        }
+      }
+      coreBars
+    }
+  }
+
+  private var memorySection: some View {
+    let used = Double(snapshot.memUsed)
+    let format = { (value: Double) in Format.bytes(UInt64(max(0, value))) }
+    return VStack(alignment: .leading, spacing: 10) {
+      SectionTitle(text: "Чим зайнята памʼять")
+      ForEach(Breakdown(work, metric: .memory, used: used, format: format).rows) { row in
+        usageRow(row.name, value: format(row.value), share: used == 0 ? 0 : row.value / used, detail: row.detail)
+      }
+      Text(
+        "Стиснуто \(Format.bytes(snapshot.memCompressed)) · кеш файлів \(Format.bytes(snapshot.memCached)) · своп \(Format.bytes(snapshot.swapUsed))"
+      )
+      .font(.system(size: 10))
+      .foregroundStyle(.secondary)
+      .help("Кеш файлів не входить у зайняте: macOS віддає його на першу вимогу")
+    }
+  }
+
+  private var coreBars: some View {
+    HStack(alignment: .bottom, spacing: 3) {
+      ForEach(Array(snapshot.perCore.enumerated()), id: \.offset) { index, value in
+        let fast = snapshot.coreIsPerformance.indices.contains(index) && snapshot.coreIsPerformance[index]
+        VStack(spacing: 2) {
+          RoundedRectangle(cornerRadius: 2).fill(Color.primary.opacity(0.1))
+            .overlay(alignment: .bottom) {
+              RoundedRectangle(cornerRadius: 2).fill(Color.accentColor).frame(height: max(1, value * 24))
+            }
+            .frame(height: 24)
+          Text(fast ? "P" : "E").font(.system(size: 8)).foregroundStyle(.tertiary)
+        }
+      }
+    }
+    .help("Кожне ядро окремо: P - швидкі, E - ощадні")
   }
 
   // ── Зараз працює ───────────────────────────────────────────────────────
@@ -304,27 +375,7 @@ struct PanelContent: View {
 
   private var detailsSection: some View {
     VStack(alignment: .leading, spacing: 10) {
-      SectionTitle(text: "Деталі")
-      HStack(alignment: .bottom, spacing: 3) {
-        ForEach(Array(snapshot.perCore.enumerated()), id: \.offset) { index, value in
-          let fast = snapshot.coreIsPerformance.indices.contains(index) && snapshot.coreIsPerformance[index]
-          VStack(spacing: 2) {
-            RoundedRectangle(cornerRadius: 2).fill(Color.primary.opacity(0.1))
-              .overlay(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 2).fill(Color.accentColor).frame(height: max(1, value * 24))
-              }
-              .frame(height: 24)
-            Text(fast ? "P" : "E").font(.system(size: 8)).foregroundStyle(.tertiary)
-          }
-        }
-      }
-      Text(
-        "Стиснуто \(Format.bytes(snapshot.memCompressed)) · система \(Format.bytes(snapshot.memWired)) · кеш файлів \(Format.bytes(snapshot.memCached)) · своп \(Format.bytes(snapshot.swapUsed))"
-      )
-      .font(.system(size: 10))
-      .foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true)
-
+      SectionTitle(text: "Відкриті порти")
       ForEach(monitor.ports) { port in
         HStack(spacing: 6) {
           Text(":\(String(port.port))").font(.system(size: 11)).monospacedDigit().frame(width: 52, alignment: .leading)
@@ -349,15 +400,16 @@ struct PanelContent: View {
         Button {
           NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
         } label: {
-          diskRow(
-            item.name, bytes: item.bytes, of: used,
+          usageRow(
+            item.name, value: Format.disk(item.bytes), share: used == 0 ? 0 : Double(item.bytes) / Double(used),
             detail: item.top.map { "\($0.name) \(Format.disk($0.bytes))" }.joined(separator: ", "))
         }
         .buttonStyle(.plain)
         .help("Відкрити у Finder. Розмір приблизний: спільні копії файлів macOS рахує один раз, а тут вони окремо")
       }
       if !disk.items.isEmpty, used > known {
-        diskRow("Система й інше", bytes: used - known, of: used, detail: "")
+        usageRow(
+          "Система й інше", value: Format.disk(used - known), share: Double(used - known) / Double(used), detail: "")
       }
       HStack {
         if let name = disk.scanning {
@@ -373,14 +425,14 @@ struct PanelContent: View {
     }
   }
 
-  private func diskRow(_ name: String, bytes: UInt64, of used: UInt64, detail: String) -> some View {
+  private func usageRow(_ name: String, value: String, share: Double, detail: String) -> some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack {
         Text(name).font(.system(size: 12)).lineLimit(1)
         Spacer(minLength: 6)
-        Text(Format.disk(bytes)).font(.system(size: 11)).monospacedDigit()
+        Text(value).font(.system(size: 11)).monospacedDigit()
       }
-      Bar(value: used == 0 ? 0 : Double(bytes) / Double(used))
+      Bar(value: share)
       if !detail.isEmpty {
         Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
       }
