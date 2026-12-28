@@ -22,6 +22,9 @@ struct PanelContent: View {
   @ObservedObject var disk: DiskUsage
   /// Який блок шапки розгорнуто; водночас лише один.
   @State var open: Metric?
+  @State var optimizing = false
+  /// Де людина змінила початкову позначку.
+  @State private var flipped: Set<String> = []
   @State private var expanded: Set<String> = []
   @Environment(\.openSettings) private var openSettings
 
@@ -36,6 +39,7 @@ struct PanelContent: View {
       ScrollViewReader { scroll in
         ScrollView {
           VStack(alignment: .leading, spacing: 18) {
+            if optimizing { optimizeSection.id("optimize") }
             switch open {
             case .cpu: cpuSection.id(Metric.cpu)
             case .memory: memorySection.id(Metric.memory)
@@ -45,7 +49,6 @@ struct PanelContent: View {
             jobsSection
             if !work.queue.isEmpty { queueSection }
             if !work.sessions.isEmpty { sessionsSection }
-            if !work.suggestions.isEmpty { suggestionsSection }
             appsSection
             if settings.showDetails { detailsSection }
           }
@@ -54,6 +57,9 @@ struct PanelContent: View {
         // Розгорнуте стоїть угорі списку: якщо він прокручений, інакше здалося б, що клік не спрацював.
         .onChange(of: open) { _, metric in
           if let metric { scroll.scrollTo(metric, anchor: .top) }
+        }
+        .onChange(of: optimizing) { _, on in
+          if on { scroll.scrollTo("optimize", anchor: .top) }
         }
       }
       Divider()
@@ -71,11 +77,19 @@ struct PanelContent: View {
         Text(verdict.text).font(.system(size: 13, weight: .semibold))
         Spacer()
         if view.onBattery {
-          Label("На батареї", systemImage: "battery.50percent")
-            .font(.system(size: 10))
+          Image(systemName: "battery.50percent")
+            .font(.system(size: 11))
             .foregroundStyle(.secondary)
-            .help("Збірки, тести й викладка AOA чекають зарядку")
+            .help("На батареї: збірки, тести й викладка AOA чекають зарядку")
+            .accessibilityLabel("На батареї")
         }
+        Button {
+          optimizing.toggle()
+        } label: {
+          Label("Оптимізувати", systemImage: "sparkles")
+        }
+        .controlSize(.small)
+        .help("Показати зайве й зависле і прибрати одним кліком")
       }
       HStack(alignment: .top, spacing: 16) {
         gauge(
@@ -292,22 +306,55 @@ struct PanelContent: View {
     }
   }
 
-  // ── Можна звільнити ────────────────────────────────────────────────────
+  // ── Оптимізація ────────────────────────────────────────────────────────
 
-  private var suggestionsSection: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      SectionTitle(text: "Можна звільнити")
+  private func isChosen(_ item: Workload.Suggestion) -> Bool { item.safe != flipped.contains(item.id) }
+
+  private var optimizeSection: some View {
+    let chosen = work.suggestions.filter(isChosen)
+    let memory = chosen.reduce(UInt64(0)) { $0 + $1.memory }
+    return VStack(alignment: .leading, spacing: 10) {
+      SectionTitle(text: "Оптимізація")
+      if work.suggestions.isEmpty {
+        Text("Зайвого й завислого немає").font(.system(size: 12)).foregroundStyle(.secondary)
+      }
       ForEach(work.suggestions) { item in
-        HStack(alignment: .top, spacing: 9) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text("\(item.title) · \(Format.bytes(item.memory))").font(.system(size: 12))
-            Text(item.reason).font(.system(size: 10)).foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
+        Button {
+          if flipped.remove(item.id) == nil { flipped.insert(item.id) }
+        } label: {
+          HStack(alignment: .top, spacing: 9) {
+            Image(systemName: isChosen(item) ? "checkmark.circle.fill" : "circle")
+              .font(.system(size: 14))
+              .foregroundStyle(isChosen(item) ? Color.accentColor : Color.secondary)
+              .frame(width: 18, height: 16)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(item.title).font(.system(size: 12)).lineLimit(1)
+              Text(item.reason).font(.system(size: 10)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+            Text(Format.bytes(item.memory)).font(.system(size: 11)).monospacedDigit()
           }
-          Spacer(minLength: 6)
-          stop(item.targets, help: item.title, label: "Зупинити", simulators: item.simulators)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isChosen(item) ? .isSelected : [])
+      }
+      HStack {
+        if monitor.optimizing {
+          Text("Прибирає…").foregroundStyle(.secondary)
+        } else if let text = monitor.optimized {
+          Text(text).foregroundStyle(.secondary)
+        }
+        Spacer()
+        if !work.suggestions.isEmpty {
+          Button(chosen.isEmpty ? "Нічого не вибрано" : "Звільнити ~\(Format.bytes(memory))") { monitor.optimize(chosen) }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(chosen.isEmpty || monitor.optimizing)
         }
       }
+      .font(.system(size: 11))
     }
   }
 

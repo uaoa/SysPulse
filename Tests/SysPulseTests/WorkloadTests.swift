@@ -179,6 +179,29 @@ private func build(
     let stuck = build([process(1, [path], cpu: 0.9, age: 36000, cpuTime: 30000)])
     #expect(spike.suggestions.isEmpty)
     #expect(stuck.suggestions.count == 1)
+    #expect(!stuck.suggestions[0].safe)
+  }
+
+  /// Одразу позначено лише те, що точно нікому не потрібне; решту вирішує людина.
+  @Test func onlyCertainLeftoversArePreselected() {
+    let teams = "/Applications/Microsoft Teams.app/Contents/MacOS/MSTeams"
+    let work = build(
+      [
+        process(1, ["claude"]), process(2, ["/usr/bin/log", "stream"], age: 90000),
+        process(3, [teams], memory: 900), process(4, parent: 3, ["/Applications/Microsoft Teams.app/Contents/Helpers/x"], memory: 600),
+        process(5, ["python3", "server.py"], cwd: "/Users/z/Projects/Foo", age: 9000),
+        process(6, ["python3", "server.py"], cwd: "/Users/z/Projects/Foo", age: 60),
+        process(7, ["/Applications/Visual Studio Code.app/Contents/MacOS/Code"], memory: 3000),
+      ] + (20..<26).map { process($0, ["/System/Library/SetStoreUpdateService"], memory: 3, age: 9000) },
+      [session(1, "A", .idle, silent: 9 * 3600)])
+    #expect(work.suggestions.filter(\.safe).flatMap(\.targets).map(\.pid).sorted() == [2, 20, 21, 22, 23, 24, 25])
+    #expect(work.suggestions.filter { !$0.safe }.flatMap(\.targets).map(\.pid).sorted() == [1, 3, 5])
+    #expect(work.suggestions.first(where: \.quit)?.memory == 1500 * mb)
+  }
+
+  @Test func fewCopiesOfServiceAreNormal() {
+    let work = build((20..<23).map { process($0, ["/System/Library/SetStoreUpdateService"], age: 9000) })
+    #expect(work.suggestions.isEmpty)
   }
 }
 
@@ -315,13 +338,15 @@ private func build(
         process(90, ["/Applications/Google Chrome.app/x"], cpu: 0.3, memory: 3300),
         process(91, ["/Applications/Visual Studio Code.app/x"], cpu: 0.2, memory: 2100),
         process(92, ["/System/Library/x"], cpu: 0.2, memory: 1500),
-      ], sessions: sessions, aoa: aoa, onBattery: false, now: now)
+        process(93, ["/Applications/Microsoft Teams.app/Contents/MacOS/MSTeams"], memory: 1500),
+        process(94, ["/usr/bin/log", "stream"], memory: 8, age: 90000),
+      ] + (200..<230).map { process($0, ["/System/Library/SetStoreUpdateService"], memory: 3, age: 9000) }, sessions: sessions, aoa: aoa, onBattery: false, now: now)
     let disk = DiskUsage()
-    for (name, open) in [("panel", nil), ("cpu", .cpu), ("memory", .memory), ("disk", .disk)] as [(String, Metric?)] {
+    for (name, open) in [("panel", nil), ("optimize", nil), ("cpu", .cpu), ("memory", .memory), ("disk", .disk)] as [(String, Metric?)] {
       for dark in [false, true] {
         let content = PanelContent(
           view: .init(snapshot: snap, work: work, onBattery: name == "disk", measuring: false), monitor: Monitor(),
-          settings: AppSettings(), disk: disk, open: open)
+          settings: AppSettings(), disk: disk, open: open, optimizing: name == "optimize")
           .frame(width: 380, height: name == "panel" ? 860 : 580).background(Color(nsColor: .windowBackgroundColor))
         try save(content, dark: dark, to: "\(dir)/\(name)-\(dark ? "dark" : "light").png")
       }

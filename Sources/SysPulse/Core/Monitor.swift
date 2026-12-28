@@ -45,6 +45,10 @@ final class Monitor: ObservableObject {
   /// Кому вже надіслали мʼяку зупинку: якщо не пішов, наступна буде примусова.
   @Published private(set) var stopping: [Workload.Target: Date] = [:]
 
+  /// Підсумок останньої оптимізації.
+  @Published private(set) var optimized: String?
+  @Published private(set) var optimizing = false
+
   let menuBar = MenuBarState()
 
   private let metrics = SystemMetrics()
@@ -91,6 +95,7 @@ final class Monitor: ObservableObject {
       browserTabs = []
       editorFolders = []
       stopping = [:]
+      optimized = nil
     }
   }
 
@@ -148,8 +153,8 @@ final class Monitor: ObservableObject {
   }
 
   /// Спершу SIGTERM, щоб процес зберіг своє; хто за 5 с не пішов, отримує SIGKILL з другого натискання.
-  func stop(_ targets: [Workload.Target], simulators: Bool = false) {
-    let force = needsForce(targets)
+  func stop(_ targets: [Workload.Target], simulators: Bool = false, force: Bool = false) {
+    let force = force || needsForce(targets)
     for target in targets where ProcessSampler.startTime(target.pid) == target.started {
       kill(target.pid, force ? SIGKILL : SIGTERM)
       if stopping[target] == nil { stopping[target] = Date() }
@@ -159,6 +164,34 @@ final class Monitor: ObservableObject {
       guard let self, self.isOpen else { return }
       self.tick()
       if !self.ports.isEmpty { self.refreshPorts() }
+    }
+  }
+
+  /// Прибирає вибране й каже правду: скільки звільнилось за лічильником ядра, а не скільки обіцяли.
+  func optimize(_ items: [Workload.Suggestion]) {
+    guard !items.isEmpty, !optimizing else { return }
+    optimizing = true
+    optimized = nil
+    let before = metrics.collect().memUsed
+    for item in items {
+      if item.quit {
+        for target in item.targets where ProcessSampler.startTime(target.pid) == target.started {
+          NSRunningApplication(processIdentifier: target.pid)?.terminate()
+        }
+      } else {
+        stop(item.targets, simulators: item.simulators, force: item.force)
+      }
+    }
+    // Застосунки закриваються кілька секунд.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+      guard let self else { return }
+      let after = self.metrics.collect().memUsed
+      let left = items.flatMap(\.targets).filter { ProcessSampler.startTime($0.pid) == $0.started }.count
+      var text = before > after + 20 * 1_048_576 ? "Звільнено \(Format.bytes(before - after))" : "Прибрано, памʼяті майже не додалось"
+      if left > 0 { text += ". Ще не закрились: \(left)" }
+      self.optimized = text
+      self.optimizing = false
+      if self.isOpen { self.tick() }
     }
   }
 

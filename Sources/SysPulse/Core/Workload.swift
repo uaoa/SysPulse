@@ -70,6 +70,12 @@ struct Workload: Sendable {
     let memory: UInt64
     let targets: [Target]
     var simulators = false
+    /// Точно нікому не потрібне - позначено одразу. Де можлива втрата чи потрібне рішення, позначку ставить людина.
+    var safe = false
+    /// Застосунок закриваємо як Cmd+Q: він сам спитає про незбережене.
+    var quit = false
+    /// Мʼяку зупинку ігнорує, а власного стану не має.
+    var force = false
   }
 
   var jobs: [Job] = []
@@ -292,6 +298,12 @@ struct Workload: Sendable {
 
   /// Залишки, які самі по собі ніхто не запускає у фоні: без батька вони вже нікому не потрібні.
   private static let leftovers: Set<String> = ["log", "esbuild", "chrome-headless-shell", "vitest"]
+  private static let runtimes: Set<String> = ["node", "bun", "python", "python3", "Python", "deno", "ruby"]
+  /// Помічники macOS, що накопичуються копіями і самі не йдуть. Система запускає їх знову на першу вимогу.
+  private static let pilingUp: Set<String> = ["SetStoreUpdateService"]
+  /// VS Code не пропонуємо: у ньому живуть сесії Claude.
+  private static let keepOpen: Set<String> = [ProcessNames.system, "VS Code", "SysPulse", "Claude Code", "Xcode", "PostgreSQL", "Redis"]
+  private static let heavyApp: UInt64 = 400 * 1_048_576
 
   private static func suggest(
     jobs: [Job], sessions: [SessionRow], apps: [AppGroup], now: Date
@@ -315,7 +327,15 @@ struct Workload: Sendable {
         result.append(
           Suggestion(
             id: "simulator", title: "Симулятор iOS без діла", reason: "Увімкнений, але нічого не робить.",
-            memory: job.usage.memory, targets: job.targets, simulators: true))
+            memory: job.usage.memory, targets: job.targets, simulators: true, safe: true))
+      }
+    }
+    for job in jobs where job.kind == .server && job.owner == nil {
+      if job.usage.cpu < 0.02, now.timeIntervalSince(job.startedAt) > 4 * 3600 {
+        result.append(
+          Suggestion(
+            id: "server-\(job.id)", title: job.title, reason: "Сервер без діла, запущений \(Format.duration(now.timeIntervalSince(job.startedAt))) тому.",
+            memory: job.usage.memory, targets: job.targets))
       }
     }
 
@@ -326,9 +346,46 @@ struct Workload: Sendable {
       result.append(
         Suggestion(
           id: "leftovers", title: Format.count(loose.count, "залишений процес", "залишені процеси", "залишених процесів"),
-          reason: "\(Set(loose.map(\.name)).sorted().joined(separator: ", ")): те, що їх запустило, вже закрите.",
+          reason: "\(Set(loose.map(\.name)).sorted().joined(separator: ", ")): запустила програма, якої вже немає.",
           memory: loose.reduce(0) { $0 + $1.memory },
-          targets: loose.map { Target(pid: $0.pid, started: $0.started) }))
+          targets: loose.map { Target(pid: $0.pid, started: $0.started) }, safe: true))
+    }
+
+    // Скрипт проєкту, чий термінал чи сесія вже закриті. Ним ще може хтось користуватись через порт, тож без позначки.
+    for process in apps.flatMap(\.members)
+    where process.ppid == 1 && runtimes.contains(process.name) && process.runtime(at: now) > 2 * 3600 {
+      guard let project = ProcessNames.project(of: process), process.cpuTime / process.runtime(at: now) < 0.01 else { continue }
+      result.append(
+        Suggestion(
+          id: "script-\(process.pid)", title: "\(process.name) · \(project)",
+          reason: "Працює без вікна \(Format.duration(process.runtime(at: now))) і майже нічого не робить.",
+          memory: process.memory, targets: [Target(pid: process.pid, started: process.started)]))
+    }
+
+    // Найсвіжішу копію лишаємо: нею можуть користуватись просто зараз.
+    let copies = Dictionary(
+      grouping: apps.flatMap(\.members).filter { pilingUp.contains($0.name) || pilingUp.contains(($0.identity.path as NSString).lastPathComponent) },
+      by: \.identity.path)
+    for (path, group) in copies {
+      let idle = group.filter { $0.cpu < 0.01 && $0.runtime(at: now) > 600 }
+      guard idle.count > 3 else { continue }
+      let name = (path as NSString).lastPathComponent
+      result.append(
+        Suggestion(
+          id: "copies-\(name)", title: Format.count(idle.count, "зайва копія служби macOS", "зайві копії служби macOS", "зайвих копій служби macOS"),
+          reason: "\(name): накопичились і стоять без діла. Потрібну macOS запустить сама.",
+          memory: idle.reduce(0) { $0 + $1.memory }, targets: idle.map { Target(pid: $0.pid, started: $0.started) }, safe: true, force: true))
+    }
+
+    for app in apps where app.usage.memory > heavyApp && !keepOpen.contains(app.name) {
+      // Головний процес застосунку: його нащадки закриються разом з ним.
+      let pids = Set(app.members.map(\.pid))
+      guard let main = app.members.first(where: { !pids.contains($0.ppid) && $0.identity.path.contains(".app/Contents/MacOS/") })
+      else { continue }
+      result.append(
+        Suggestion(
+          id: "quit-\(app.name)", title: "Закрити \(app.name)", reason: "Закриється як звичайно, про незбережене спитає сам.",
+          memory: app.usage.memory, targets: [Target(pid: main.pid, started: main.started)], quit: true))
     }
 
     // Не миттєвий сплеск, а понад пів ядра в середньому за все життя і просто зараз.
@@ -343,7 +400,7 @@ struct Workload: Sendable {
             memory: process.memory, targets: [Target(pid: process.pid, started: process.started)]))
       }
     }
-    return result.sorted { $0.memory > $1.memory }
+    return result.sorted { ($0.safe ? 1 : 0, $0.memory) > ($1.safe ? 1 : 0, $1.memory) }
   }
 }
 
