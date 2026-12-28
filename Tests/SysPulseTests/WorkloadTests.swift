@@ -49,16 +49,18 @@ private func build(
     #expect(abs(cpu.first { $0.name == "macOS" }!.value - 1.8) < 0.001)
 
     let used = Double(6000 * mb)
-    let memory = Breakdown(work, metric: .memory, used: used, format: { "\(Int($0 / Double(mb)))" }).rows
-    #expect(memory.map(\.name) == ["Chrome", "macOS", work.jobs[0].title, "Сесії Claude"])
-    #expect(memory[1].detail == "ядро й служби root 1490, mds 200")
-    #expect(memory[3].detail == "Оплата 300, Кімната 100")
+    let memory = Breakdown(work, metric: .memory, used: used, wired: Double(1000 * mb), format: { "\(Int($0 / Double(mb)))" }).rows
+    #expect(memory.map(\.name) == ["Chrome", "Ядро macOS", work.jobs[0].title, "Спільне й закрите", "Сесії Claude", "Служби macOS"])
+    #expect(memory[3].value == Double(490 * mb))
+    #expect(memory[5].detail == "mds 200")
+    #expect(memory[4].detail == "Оплата 300, Кімната 100")
   }
 
   /// macOS стискає памʼять, тож сума по процесах буває більшою за зайняте: відʼємного залишку бути не може.
   @Test func compressedMemoryDoesNotGoNegative() {
     let rows = Breakdown(work, metric: .memory, used: Double(1000 * mb), format: { "\($0)" }).rows
-    #expect(rows.first { $0.name == "macOS" }?.value == Double(200 * mb))
+    #expect(rows.first { $0.name == "Служби macOS" }?.value == Double(200 * mb))
+    #expect(!rows.contains { $0.name == "Спільне й закрите" })
   }
 
   @Test func smallOnesAreFoldedIntoRest() {

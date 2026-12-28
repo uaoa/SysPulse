@@ -56,7 +56,7 @@ enum StatusCommand {
       ("Памʼять", .memory, Double(same.memUsed), { Format.bytes(UInt64($0)) }),
     ] as [(String, Metric, Double, (Double) -> String)] {
       print("\(title), чим зайнято \(format(used)):")
-      for row in Breakdown(current, metric: metric, used: used, format: format).rows {
+      for row in Breakdown(current, metric: metric, used: used, wired: Double(same.memWired), format: format).rows {
         print("  \(format(row.value))  \(row.name)\(row.detail.isEmpty ? "" : " · \(row.detail)")")
       }
     }

@@ -134,7 +134,7 @@ struct PanelContent: View {
     let format = { (value: Double) in Format.bytes(UInt64(max(0, value))) }
     return VStack(alignment: .leading, spacing: 10) {
       SectionTitle(text: "Чим зайнята памʼять")
-      ForEach(Breakdown(work, metric: .memory, used: used, format: format).rows) { row in
+      ForEach(Breakdown(work, metric: .memory, used: used, wired: Double(snapshot.memWired), format: format).rows) { row in
         usageRow(row.name, value: format(row.value), share: used == 0 ? 0 : row.value / used, detail: row.detail)
       }
       Text(
