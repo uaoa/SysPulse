@@ -223,6 +223,20 @@ private func build(
     #expect(AOAState.readDeploy(from: paths, alive: { _ in false }) == nil)
   }
 
+  /// Віддана застосунком памʼять ще лежить у нього, але зайнятою вже не є.
+  @Test func returnedMemoryIsNotUsed() throws {
+    let size = 600 << 20
+    let block = try #require(mmap(nil, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0))
+    defer { munmap(block, size) }
+    memset(block, 1, size)
+    let metrics = SystemMetrics()
+    let before = metrics.collect()
+    #expect(madvise(block, size, MADV_FREE_REUSABLE) == 0)
+    let after = metrics.collect()
+    #expect(after.memReusable > before.memReusable + 300 * mb)
+    #expect(after.memUsed + 300 * mb < before.memUsed)
+  }
+
   @Test func processorTimeMatchesTheClock() {
     let sampler = ProcessSampler()
     _ = sampler.sample()

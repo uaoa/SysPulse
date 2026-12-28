@@ -138,11 +138,12 @@ struct PanelContent: View {
         usageRow(row.name, value: format(row.value), share: used == 0 ? 0 : row.value / used, detail: row.detail)
       }
       Text(
-        "Стиснуто \(Format.bytes(snapshot.memCompressed)) · кеш файлів \(Format.bytes(snapshot.memCached)) · своп \(Format.bytes(snapshot.swapUsed))"
+        "Не рахуємо, бо macOS забере за потреби: віддане застосунками \(Format.bytes(snapshot.memReusable)), кеш файлів \(Format.bytes(snapshot.memCached)). Своп \(Format.bytes(snapshot.swapUsed))"
       )
       .font(.system(size: 10))
       .foregroundStyle(.secondary)
-      .help("Кеш файлів не входить у зайняте: macOS віддає його на першу вимогу")
+      .fixedSize(horizontal: false, vertical: true)
+      .help("Моніторинг системи віддане застосунками вважає зайнятим, тож його число більше")
     }
   }
 

@@ -23,6 +23,8 @@ struct SystemSnapshot: Sendable {
   var memCompressed: UInt64 = 0
   var memWired: UInt64 = 0
   var memCached: UInt64 = 0
+  /// Застосунки це вже віддали (`MADV_FREE_REUSABLE`), але сторінки ще в них: macOS забере їх, щойно знадобляться.
+  var memReusable: UInt64 = 0
 
   var swapUsed: UInt64 = 0
   var swapTotal: UInt64 = 0
@@ -209,11 +211,13 @@ final class SystemMetrics {
     snap.memWired = UInt64(stats.wire_count) * pageSize
     snap.memCompressed = UInt64(stats.compressor_page_count) * pageSize
     snap.memCached = UInt64(stats.external_page_count) * pageSize
-    // "Зайнято" рахуємо як у Activity Monitor: активні + стиснуті + wired,
-    // без файлового кешу — він віддається системі на першу вимогу.
+    // Зайняте: памʼять застосунків + стиснуте + ядро, без файлового кешу. На відміну від Activity Monitor без
+    // відданих сторінок: Chrome і VS Code тримають їх гігабайтами, і вони виглядали б як ненажерлива macOS.
+    snap.memReusable = UInt64(max(0, Self.sysctlInt32("vm.page_reusable_count") ?? 0)) * pageSize
     let app = UInt64(stats.internal_page_count)
     let purgeable = UInt64(stats.purgeable_count)
-    let appMemory = (app > purgeable ? app - purgeable : 0) * pageSize
+    let returned = purgeable + snap.memReusable / pageSize
+    let appMemory = (app > returned ? app - returned : 0) * pageSize
     snap.memUsed = appMemory + snap.memWired + snap.memCompressed
     collectSwapRate(swapOuts: stats.swapouts, into: &snap)
   }

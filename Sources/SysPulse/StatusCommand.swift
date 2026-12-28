@@ -60,6 +60,7 @@ enum StatusCommand {
         print("  \(format(row.value))  \(row.name)\(row.detail.isEmpty ? "" : " · \(row.detail)")")
       }
     }
+    print("Віддане застосунками, не рахуємо: \(Format.bytes(same.memReusable)) · кеш файлів \(Format.bytes(same.memCached))")
     print("Диск: вільно \(Format.disk(snapshot.diskFree)) з \(Format.disk(snapshot.diskTotal))")
     if CommandLine.arguments.contains("--disk") {
       for group in DiskGroup.all {
