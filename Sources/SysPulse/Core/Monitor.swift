@@ -231,7 +231,9 @@ final class Monitor: ObservableObject {
     if BrowserTabs.close(tab) { browserTabs.removeAll { $0.id == tab.id } }
   }
 
+  /// Клік по сесії: сама розмова у VS Code, а якщо вона живе деінде - її застосунок.
   func focus(_ row: Workload.SessionRow) {
+    if EditorWindows.open(row.session) { return }
     let parents = Dictionary(processes.map { ($0.pid, $0.ppid) }, uniquingKeysWith: { first, _ in first })
     ClaudeSessions.focus(pid: row.session.pid, directory: row.session.directory, parents: parents)
   }

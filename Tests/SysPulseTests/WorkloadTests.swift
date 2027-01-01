@@ -400,3 +400,13 @@ private func build(
     try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
   }
 }
+
+@Suite struct SessionLinkTests {
+  @Test func opensInTheWindowThatHoldsTheFolder() {
+    let open = ["/p/AOA", "/p/about-me", "/p"]
+    #expect(ClaudeSessions.window(for: "/p/AOA/design", among: open) == "/p/AOA")
+    #expect(ClaudeSessions.window(for: "/p/AOA-video", among: ["/p/AOA"]) == nil)
+    #expect(ClaudeSessions.link("не номер") == nil)
+    #expect(ClaudeSessions.link("f7055e5b-287b-4b34-a390-7e1ee976ce81")?.query() == "session=f7055e5b-287b-4b34-a390-7e1ee976ce81")
+  }
+}

@@ -24,6 +24,8 @@ enum ClaudeSessions {
     let state: State
     /// Відколи триває цей стан.
     let since: Date
+    /// Де живе: "claude-vscode", "cli" чи інше.
+    var entrypoint: String? = nil
   }
 
   private static let root = NSHomeDirectory() + "/.claude/sessions"
@@ -49,10 +51,21 @@ enum ClaudeSessions {
       title: raw["name"] as? String ?? (folder.isEmpty ? "Нова сесія" : folder),
       directory: directory,
       state: status == "busy" ? .working : (status == "idle" || status == nil ? .idle : .asking),
-      since: millis.map { Date(timeIntervalSince1970: $0.doubleValue / 1000) } ?? Date())
+      since: millis.map { Date(timeIntervalSince1970: $0.doubleValue / 1000) } ?? Date(),
+      entrypoint: raw["entrypoint"] as? String)
   }
 
-  /// Підняти застосунок, у якому живе сесія. Конкретну вкладку VS Code чи термінал ззовні активувати не дають.
+  /// Посилання на саму розмову у VS Code. Відкриту вкладку розширення показує, закриту відкриває.
+  static func link(_ id: String) -> URL? {
+    UUID(uuidString: id) == nil ? nil : URL(string: "vscode://anthropic.claude-code/open?session=\(id)")
+  }
+
+  /// Вікно, в якому живе розмова: посилання приймає те, що зверху, а в чужому вікні почалася б друга копія розмови.
+  static func window(for directory: String, among folders: [String]) -> String? {
+    folders.filter { directory == $0 || directory.hasPrefix($0 + "/") }.max { $0.count < $1.count }
+  }
+
+  /// Підняти застосунок, у якому живе сесія. Конкретне вікно термінала ззовні активувати не дають.
   @MainActor
   static func focus(pid: Int32, directory: String, parents: [Int32: Int32]) {
     var current = pid

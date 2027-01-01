@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// Які теки відкриті у VS Code.
@@ -63,5 +64,20 @@ enum EditorWindows {
       }
     }
     return paths
+  }
+
+  /// Розмова Claude у своєму вікні VS Code. false - вікна з її текою немає.
+  @MainActor
+  static func open(_ session: ClaudeSessions.Session) -> Bool {
+    guard session.entrypoint == "claude-vscode", let link = ClaudeSessions.link(session.id),
+      let folder = ClaudeSessions.window(for: session.directory, among: folders().map(\.path)),
+      let editor = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode")
+    else { return false }
+    // Теку, яка вже відкрита, VS Code не відкриває вдруге, а піднімає її вікно.
+    NSWorkspace.shared.open([URL(fileURLWithPath: folder)], withApplicationAt: editor, configuration: .init()) { _, error in
+      guard error == nil else { return }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSWorkspace.shared.open(link) }
+    }
+    return true
   }
 }
