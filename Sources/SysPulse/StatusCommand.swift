@@ -39,9 +39,9 @@ enum StatusCommand {
     print("Процесор \(Format.percent(snapshot.cpuTotal)) · памʼять \(Format.bytes(snapshot.memUsed)) з \(Format.bytes(snapshot.memTotal))")
     for job in work.jobs {
       let progress = job.progress.map { " \(Format.percent($0))" } ?? ""
-      print("  йде     \(job.title)\(progress) · \(line(job.usage))\(job.owner.map { " · \($0)" } ?? "")\(job.detail.map { " · \($0)" } ?? "")")
+      print("  йде     \(job.project.map { "\($0): " } ?? "")\(job.title)\(progress) · \(line(job.usage))\(job.owner.map { " · \($0)" } ?? "")\(job.detail.map { " · \($0)" } ?? "")")
     }
-    for row in work.queue { print("  чекає   \(row.title) · \(row.reason)") }
+    for row in work.queue { print("  чекає   \(row.project.map { "\($0): " } ?? "")\(row.title) · \(row.reason)") }
     for row in work.sessions { print("  сесія   \(row.session.title) · \(row.session.state) · \(line(row.usage))") }
     for app in work.apps.prefix(8) { print("  решта   \(app.name) ×\(app.members.count) · \(line(app.usage))") }
     for item in work.suggestions { print("  зайве   \(item.title) · \(Format.bytes(item.memory))") }

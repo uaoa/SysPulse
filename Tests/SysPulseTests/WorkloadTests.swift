@@ -123,6 +123,32 @@ private func build(
     #expect(work.queue[0].reason == "наступний")
   }
 
+  /// Однакові збірки двох проєктів мають різнитися: за текою з черги, самого процесу або сесії.
+  @Test func jobsAndQueueNameTheirProject() {
+    var aoa = AOAState()
+    aoa.slots = [.init(name: "0", pid: 30, label: "video-rodovid", startedAt: now, cwd: "/u/Projects/about-me/rodovid")]
+    aoa.queue = [.init(pid: 40, label: "ios-shturman", priority: 2, since: now, cwd: "/u/Projects/shturman")]
+    let work = build(
+      [
+        process(10, ["claude"]),
+        process(30, ["node", "scripts/heavy-run.mjs", "video-rodovid", "node"]),
+        process(40, ["node", "scripts/heavy-run.mjs", "ios-shturman", "bash"]),
+        process(50, parent: 10, ["ffmpeg", "-i", "a"], cwd: "/"),
+      ], [session(10, "Ролик")], aoa)
+    #expect(work.jobs.map(\.title) == ["Кодування відео", "Монтаж відео"])
+    #expect(work.jobs.map(\.project) == [nil, "about-me"])
+    #expect(work.queue.map(\.project) == ["shturman"])
+  }
+
+  @Test func projectComesFromTheFolder() {
+    #expect(ProcessNames.project(at: "/u/Desktop/Personal/Projects/AOA/design") == "AOA")
+    #expect(ProcessNames.project(at: "/u/Desktop/Work/SMART business/Git/hub/app") == "hub")
+    #expect(ProcessNames.project(at: "/u/Desktop/Car old-new") == "Car old-new")
+    #expect(ProcessNames.project(at: "/private/var/folders/x/T/aoa-commit-copy") == "AOA")
+    #expect(ProcessNames.project(at: "/u/Desktop/Personal") == nil)
+    #expect(ProcessNames.project(at: nil) == nil)
+  }
+
   @Test func whenPoweredWaitsForCharger() {
     let waiting = process(50, ["node", "scripts/power.mjs", "--wait", "npm", "run", "rig"])
     #expect(build([waiting], onBattery: true).queue.map(\.reason) == ["чекає зарядку"])
@@ -320,7 +346,10 @@ private func build(
     var aoa = AOAState()
     aoa.deploy = .init(pid: 20, frozen: true, stage: "Збірка", hint: "next build", progress: 0.42, remaining: 95, startedAt: Date().addingTimeInterval(-130))
     aoa.renders = [.init(pid: 60, project: "business", phase: "render", frame: 1930, frames: 7766, startedAt: Date().addingTimeInterval(-60))]
-    aoa.queue = [.init(pid: 40, label: "ios-dev", priority: 2, since: now), .init(pid: 41, label: "vitest run", priority: 2, since: now)]
+    aoa.queue = [
+      .init(pid: 40, label: "ios-shturman", priority: 2, since: now, cwd: "/u/Projects/shturman"),
+      .init(pid: 41, label: "vitest run", priority: 2, since: now, cwd: "/u/Projects/AOA"),
+    ]
     let sessions = [
       session(10, "Оплата частинами на касі"), session(11, "Кімната: двері за NFC", .asking),
       session(12, "Лист після події", .idle, silent: 1200), session(13, "Стара розмова", .idle, silent: 40000),
@@ -331,7 +360,7 @@ private func build(
         process(12, ["claude"], memory: 240), process(13, ["claude"], memory: 230),
         process(20, parent: 10, ["bash", "scripts/deploy-local.sh"]),
         process(21, parent: 20, ["node", "node_modules/next/dist/bin/next", "build"], cpu: 5.2, memory: 6100),
-        process(60, parent: 11, ["node", "render.mjs", "business"], cwd: "/p/AOA/design/AOA-video", cpu: 2.4, memory: 1300),
+        process(60, parent: 11, ["node", "render.mjs", "business"], cwd: "/u/Projects/AOA/design/AOA-video", cpu: 2.4, memory: 1300),
         process(40, ["node", "scripts/heavy-run.mjs", "ios-dev", "bash"]),
         process(41, ["node", "scripts/heavy-run.mjs", "vitest", "vitest"]),
         process(70, ["next-server (v16.2)"], cwd: "/Users/z/Projects/AOA", cpu: 0.1, memory: 1900),

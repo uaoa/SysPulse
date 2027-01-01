@@ -200,7 +200,7 @@ struct PanelContent: View {
         .frame(width: 18, height: 16)
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 6) {
-          Text(job.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+          titled(job.title, project: job.project, weight: .medium)
           Spacer(minLength: 6)
           UsageText(usage: job.usage, cores: cores, measuring: view.measuring)
         }
@@ -213,6 +213,14 @@ struct PanelContent: View {
         Color.clear.frame(width: 20, height: 20)
           .help("Викладку зупиняють у терміналі: обірвана посередині лишає сайт наполовину оновленим")
       }
+    }
+  }
+
+  /// Що робиться і для якого проєкту: з однакових "Збірка" видно, чия це.
+  private func titled(_ title: String, project: String?, weight: Font.Weight) -> some View {
+    HStack(spacing: 5) {
+      Text(title).font(.system(size: 12, weight: weight)).lineLimit(1).layoutPriority(1)
+      if let project { Text(project).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1) }
     }
   }
 
@@ -234,7 +242,7 @@ struct PanelContent: View {
           Image(systemName: row.kind.symbol).font(.system(size: 13)).foregroundStyle(.secondary)
             .frame(width: 18, height: 16)
           VStack(alignment: .leading, spacing: 2) {
-            Text(row.title).font(.system(size: 12)).lineLimit(1)
+            titled(row.title, project: row.project, weight: .regular)
             Text([row.reason, row.owner].compactMap { $0 }.joined(separator: " · "))
               .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
           }

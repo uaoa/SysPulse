@@ -26,6 +26,8 @@ struct Workload: Sendable {
     let kind: JobKind
     let title: String
     var detail: String?
+    /// Проєкт, для якого це робиться.
+    var project: String?
     /// Назва сесії Claude, що це запустила.
     var owner: String?
     var progress: Double?
@@ -42,6 +44,7 @@ struct Workload: Sendable {
     let kind: JobKind
     let title: String
     let reason: String
+    var project: String?
     var owner: String?
     let since: Date
     var targets: [Target]
@@ -102,6 +105,7 @@ struct Workload: Sendable {
   ) {
     let byPid = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
     let sessionByPid = Dictionary(known.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+    let sessionFolder = Dictionary(known.map { ($0.id, $0.directory) }, uniquingKeysWith: { first, _ in first })
     let sessionTitle = Dictionary(known.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
 
     var roots: [Int32: JobClassifier.Match] = [:]
@@ -174,6 +178,18 @@ struct Workload: Sendable {
       }
       return nil
     }
+    /// Тека прогону з черги, далі тека самого процесу чи його нащадків, далі тека сесії, що це запустила.
+    func project(_ root: ProcessInfo_, tree: [ProcessInfo_], cwd: String?, session: String?) -> String? {
+      if let name = ProcessNames.project(at: cwd) ?? ProcessNames.project(of: root) { return name }
+      if let name = tree.lazy.compactMap({ ProcessNames.project(of: $0) }).first { return name }
+      if let name = ProcessNames.project(at: session.flatMap { sessionFolder[$0] }) { return name }
+      var current = root.ppid
+      for _ in 0..<40 where current > 1 {
+        if let session = sessionByPid[current] { return ProcessNames.project(at: session.directory) }
+        current = byPid[current]?.ppid ?? 0
+      }
+      return nil
+    }
     func target(_ process: ProcessInfo_) -> Target { Target(pid: process.pid, started: process.started) }
 
     // ── Роботи й черга ───────────────────────────────────────────────────
@@ -194,6 +210,7 @@ struct Workload: Sendable {
           (at, Waiting(
             id: "wait-\(root)", kind: named.kind, title: named.title,
             reason: Self.reason(at: at, aoa: aoa),
+            project: project(process, tree: tree, cwd: ticket.cwd, session: ticket.session),
             owner: ticket.session.flatMap { sessionTitle[$0] } ?? session, since: ticket.since, targets: targets)))
         continue
       }
@@ -204,6 +221,7 @@ struct Workload: Sendable {
           (1000, Waiting(
             id: "wait-\(root)", kind: match.kind, title: match.title,
             reason: power ? (onBattery ? "чекає зарядку" : "стартує") : "такий самий прогін уже йде",
+            project: project(process, tree: tree, cwd: nil, session: nil),
             owner: session, since: process.started, targets: targets)))
         continue
       }
@@ -221,10 +239,10 @@ struct Workload: Sendable {
       if kind == .other, let inner = tree.compactMap({ roots[$0.pid] }).filter({ !$0.wrapper }).min(by: { $0.kind < $1.kind }) {
         (kind, title) = (inner.kind, inner.title)
       }
-      if kind == .server, let project = ProcessNames.project(of: process) { title += " · \(project)" }
 
       var job = Job(
-        id: "job-\(root)", kind: kind, title: title, owner: session,
+        id: "job-\(root)", kind: kind, title: title,
+        project: kind == .deploy ? nil : project(process, tree: tree, cwd: slot?.cwd, session: slot?.session), owner: session,
         startedAt: slot?.startedAt ?? process.started, usage: usage, targets: targets)
       if let deploy = aoa.deploy, pids.contains(deploy.pid) {
         job.detail = [deploy.stage, deploy.hint].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
@@ -334,7 +352,7 @@ struct Workload: Sendable {
       if job.usage.cpu < 0.02, now.timeIntervalSince(job.startedAt) > 4 * 3600 {
         result.append(
           Suggestion(
-            id: "server-\(job.id)", title: job.title, reason: "Сервер без діла, запущений \(Format.duration(now.timeIntervalSince(job.startedAt))) тому.",
+            id: "server-\(job.id)", title: [job.title, job.project].compactMap { $0 }.joined(separator: " · "), reason: "Сервер без діла, запущений \(Format.duration(now.timeIntervalSince(job.startedAt))) тому.",
             memory: job.usage.memory, targets: job.targets))
       }
     }
@@ -426,10 +444,17 @@ enum ProcessNames {
     return process
   }
 
-  /// Проєкт за робочою текою: `…/Projects/<назва>/…`.
-  static func project(of process: ProcessInfo_) -> String? {
-    guard let cwd = process.identity.cwd, let range = cwd.range(of: "/Projects/") else { return nil }
-    let name = cwd[range.upperBound...].prefix { $0 != "/" }
-    return name.isEmpty ? nil : String(name)
+  static func project(of process: ProcessInfo_) -> String? { project(at: process.identity.cwd) }
+
+  /// Проєкт за робочою текою. Ті самі правила, що в лабораторії (`lab/src/now.mjs`, `projectOf`).
+  static func project(at cwd: String?) -> String? {
+    guard let cwd else { return nil }
+    for copy in ["/aoa-commit-copy", "/aoa-lr", "/.aoa/"] where cwd.contains(copy) { return "AOA" }
+    for root in ["/Projects/", "/Git/", "/Desktop/"] {
+      guard let range = cwd.range(of: root) else { continue }
+      let name = String(cwd[range.upperBound...].prefix { $0 != "/" })
+      return name.isEmpty || (root == "/Desktop/" && ["Personal", "Work"].contains(name)) ? nil : name
+    }
+    return nil
   }
 }

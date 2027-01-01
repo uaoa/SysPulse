@@ -13,6 +13,8 @@ struct AOAState: Sendable, Equatable {
     var label: String?
     var startedAt: Date?
     var session: String?
+    /// Звідки запустили: за текою впізнаємо проєкт.
+    var cwd: String?
   }
 
   /// Хто чекає своєї черги.
@@ -22,6 +24,7 @@ struct AOAState: Sendable, Equatable {
     let priority: Int
     let since: Date
     var session: String?
+    var cwd: String?
   }
 
   struct Deploy: Sendable, Equatable {
@@ -86,7 +89,8 @@ struct AOAState: Sendable, Equatable {
           state.slots.append(
             Slot(
               name: name, pid: pid, label: run?["label"] as? String,
-              startedAt: millis(run?["startedAt"]), session: run?["session"] as? String))
+              startedAt: millis(run?["startedAt"]), session: run?["session"] as? String,
+              cwd: run?["cwd"] as? String))
         }
       }
     }
@@ -156,7 +160,7 @@ struct AOAState: Sendable, Equatable {
       else { return nil }
       return Ticket(
         pid: pid, label: label, priority: Int(number(raw["priority"]) ?? 2),
-        since: millis(raw["since"]) ?? now, session: raw["session"] as? String)
+        since: millis(raw["since"]) ?? now, session: raw["session"] as? String, cwd: raw["cwd"] as? String)
     }
   }
 

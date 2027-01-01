@@ -2,7 +2,7 @@ import Foundation
 
 /// Вид важкої роботи. Порядок - порядок у вікні: згори те, що найбільше впливає на ноут.
 enum JobKind: Int, Sendable, CaseIterable, Comparable {
-  case deploy, build, tests, types, ios, simulator, video, machine, bench, other, server
+  case deploy, build, tests, types, ios, simulator, video, speech, machine, bench, other, server
 
   static func < (a: JobKind, b: JobKind) -> Bool { a.rawValue < b.rawValue }
 
@@ -15,6 +15,7 @@ enum JobKind: Int, Sendable, CaseIterable, Comparable {
     case .ios: return "iphone"
     case .simulator: return "apps.iphone"
     case .video: return "film"
+    case .speech: return "waveform"
     case .machine: return "desktopcomputer"
     case .bench: return "gauge.with.needle"
     case .other: return "gearshape.2"
@@ -57,6 +58,7 @@ enum JobClassifier {
     case "SWBBuildService", "XCBBuildService": return Match(kind: .ios, title: "Збірка Xcode", service: true)
     case "swift-build", "swift-frontend", "swift-test": return Match(kind: .build, title: "Збірка Swift")
     case "ffmpeg": return Match(kind: .video, title: "Кодування відео")
+    case "parakeet-mlx", "mlx_whisper", "whisper-cli": return Match(kind: .speech, title: "Розпізнавання мовлення")
     case "k6": return Match(kind: .bench, title: "Навантажувальний тест")
     default: break
     }
@@ -85,6 +87,13 @@ enum JobClassifier {
     case "release-ios.sh": return Match(kind: .ios, title: "Реліз iOS")
     case "dev.sh" where (cwd ?? "").contains("aoa-ios") || path.contains("aoa-ios"):
       return Match(kind: .ios, title: "Збірка iOS")
+    case "render.mjs" where !(path.contains("AOA-video") || (cwd ?? "").contains("AOA-video")):
+      return Match(kind: .video, title: "Монтаж відео")
+    case "remotion" where words.first == "render", "remotion-cli.js" where words.first == "render":
+      return Match(kind: .video, title: "Монтаж відео")
+    case "parakeet-mlx", "mlx_whisper": return Match(kind: .speech, title: "Розпізнавання мовлення")
+    case "vite", "vite.js":
+      return words.first == "build" ? Match(kind: .build, title: "Збірка") : Match(kind: .server, title: "Vite")
     case "render.mjs", "voice.mjs", "build.mjs":
       guard path.contains("AOA-video") || (cwd ?? "").contains("AOA-video") else { return nil }
       return Match(kind: .video, title: words.first.map { "Відео \"\($0)\"" } ?? "Відео")
@@ -105,13 +114,16 @@ enum JobClassifier {
     }
   }
 
-  /// Мітка черги AOA людською мовою.
+  /// Мітка черги людською мовою. Мітки інших проєктів ставить `lab run`: вид і назва проєкту, `video-shturman`.
   static func describe(label: String) -> (kind: JobKind, title: String) {
     func has(_ prefixes: String...) -> Bool { prefixes.contains { label.hasPrefix($0) } }
     if has("typecheck", "tsc", "ts-refs") { return (.types, "Перевірка типів") }
     if label == "vitest-scope" { return (.tests, "Тести правки") }
     if has("vitest", "test") { return (.tests, "Тести") }
-    if has("next build", "next-build", "build") { return (.build, "Збірка сайту") }
+    if has("next build", "next-build") { return (.build, "Збірка сайту") }
+    if has("build") { return (.build, "Збірка") }
+    if has("video") { return (.video, "Монтаж відео") }
+    if has("asr") { return (.speech, "Розпізнавання мовлення") }
     if has("release-", "deploy") { return (.deploy, "Підготовка релізу") }
     if has("verify-main") { return (.tests, "Перевірка main") }
     if has("ios", "xcode") { return (.ios, "Збірка iOS") }
