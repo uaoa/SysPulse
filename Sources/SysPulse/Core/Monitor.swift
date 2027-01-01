@@ -102,7 +102,18 @@ final class Monitor: ObservableObject {
   private func setAsleep(_ value: Bool) {
     asleep = value
     schedule()
-    if !value { tick() }
+    guard !value else { return }
+    // Лічильники ядра стоять, поки ноут спить, але йдуть у його коротких фонових пробудженнях. Різниця зі знімком
+    // до сну - середнє за ті пробудження, а не завантаження зараз, тож відлік починаємо заново.
+    _ = metrics.collect()
+    if isOpen {
+      sampler.reset()
+      processes = sampler.sample()
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+      guard let self, !self.asleep else { return }
+      self.tick()
+    }
   }
 
   private func schedule() {
