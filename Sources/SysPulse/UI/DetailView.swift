@@ -10,7 +10,7 @@ struct DetailView: View {
 
   var body: some View {
     PanelContent(view: monitor.view, monitor: monitor, settings: settings, disk: disk)
-    .frame(width: 380, height: 580)
+    .frame(width: 380, height: 620)
     .background(WindowVisibility { monitor.setOpen($0) })
   }
 }
@@ -34,11 +34,11 @@ struct PanelContent: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      header.padding(14)
+      header.padding(16)
       Divider()
       ScrollViewReader { scroll in
         ScrollView {
-          VStack(alignment: .leading, spacing: 18) {
+          VStack(alignment: .leading, spacing: 12) {
             if optimizing { optimizeSection.id("optimize") }
             switch open {
             case .cpu: cpuSection.id(Metric.cpu)
@@ -52,8 +52,10 @@ struct PanelContent: View {
             appsSection
             if settings.showDetails { detailsSection }
           }
-          .padding(14)
+          .padding(16)
         }
+        // З мишею macOS тримає смугу прокрутки завжди, і картки ставали вужчими за шапку.
+        .scrollIndicators(.never)
         // Розгорнуте стоїть угорі списку: якщо він прокручений, інакше здалося б, що клік не спрацював.
         .onChange(of: open) { _, metric in
           if let metric { scroll.scrollTo(metric, anchor: .top) }
@@ -71,56 +73,69 @@ struct PanelContent: View {
 
   private var header: some View {
     let verdict = Format.verdict(snapshot)
-    return VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 7) {
-        Circle().fill(Palette.level(verdict.level)).frame(width: 8, height: 8)
-        Text(verdict.text).font(.system(size: 13, weight: .semibold))
-        Spacer()
-        if view.onBattery {
-          Image(systemName: "battery.50percent")
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .help("На батареї: збірки, тести й викладка AOA чекають зарядку")
-            .accessibilityLabel("На батареї")
+    return VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 12) {
+        Badge(icon: Self.sign(verdict.level), tone: .level(verdict.level), size: 44)
+        VStack(alignment: .leading, spacing: 1) {
+          Text(verdict.text).font(.title3.weight(.semibold))
+          HStack(spacing: 4) {
+            if view.onBattery { Image(systemName: "battery.50percent").accessibilityHidden(true) }
+            Text(summary)
+          }
+          .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+          .help(view.onBattery ? "На батареї: збірки, тести й викладка AOA чекають зарядку" : "")
         }
-        Button {
-          optimizing.toggle()
-        } label: {
-          Label("Оптимізувати", systemImage: "sparkles")
-        }
-        .controlSize(.small)
-        .help("Показати зайве й зависле і прибрати одним кліком")
+        Spacer(minLength: 0)
       }
-      HStack(alignment: .top, spacing: 16) {
+      .accessibilityElement(children: .combine)
+      HStack(alignment: .top, spacing: 8) {
         gauge(
           .cpu, symbol: "cpu", title: "Процесор", value: snapshot.cpuTotal,
-          detail: "черга \(Format.decimal(snapshot.loadAverage.0))", alarm: snapshot.loadPerCore > 1.5,
+          detail: "черга \(Format.decimal(snapshot.loadAverage.0))", tone: snapshot.loadPerCore > 1.5 ? .alarm : snapshot.cpuTotal > 0.85 ? .notice : .calm,
           help: "Показати, чим зайнятий процесор. Черга - скільки процесів хочуть його одночасно: більше за \(cores) - хтось чекає."
         )
         gauge(
           .memory, symbol: "memorychip", title: "Памʼять", value: snapshot.memUsedShare,
-          detail: "\(Format.bytes(snapshot.memUsed)) з \(Format.bytes(snapshot.memTotal))",
-          alarm: snapshot.pressureLevel >= 4 || snapshot.swapOutsPerSec > 200, help: "Показати, чим зайнята памʼять")
+          detail: "вільно \(Format.bytes(snapshot.memTotal - min(snapshot.memTotal, snapshot.memUsed)))",
+          tone: snapshot.pressureLevel >= 4 || snapshot.swapOutsPerSec > 200 ? .alarm : snapshot.pressureLevel >= 2 ? .notice : .calm,
+          help: "Показати, чим зайнята памʼять: \(Format.bytes(snapshot.memUsed)) з \(Format.bytes(snapshot.memTotal))")
         gauge(
           .disk, symbol: "internaldrive", title: "Диск", value: snapshot.diskUsedShare,
-          detail: "вільно \(Format.disk(snapshot.diskFree))", alarm: snapshot.diskFull,
+          detail: "вільно \(Format.disk(snapshot.diskFree))", tone: snapshot.diskFull ? .alarm : .calm,
           help: "Показати, чим зайнятий диск")
       }
     }
   }
 
+  private static func sign(_ level: Int) -> String {
+    level >= 2 ? "exclamationmark.triangle.fill" : level == 1 ? "gauge.with.dots.needle.67percent" : "checkmark"
+  }
+
+  /// Другий рядок шапки: що саме відбувається.
+  private var summary: String {
+    let asking = work.sessions.filter { $0.session.state == .asking }.count
+    let working = work.sessions.filter { $0.session.state == .working }.count
+    let jobs = work.jobs.filter { $0.kind != .server }.count
+    var parts: [String] = []
+    if view.onBattery { parts.append("На батареї") }
+    if asking > 0 { parts.append(Format.count(asking, "сесія чекає на тебе", "сесії чекають на тебе", "сесій чекають на тебе")) }
+    if jobs > 0 { parts.append(Format.count(jobs, "робота", "роботи", "робіт")) }
+    if working > 0, asking == 0 { parts.append(Format.count(working, "сесія працює", "сесії працюють", "сесій працюють")) }
+    return parts.isEmpty ? "Важкого нічого не йде" : parts.joined(separator: " · ")
+  }
+
   private func gauge(
-    _ metric: Metric, symbol: String, title: String, value: Double, detail: String, alarm: Bool, help: String
+    _ metric: Metric, symbol: String, title: String, value: Double, detail: String, tone: Tone, help: String
   ) -> some View {
     Button {
       open = open == metric ? nil : metric
       if open == .disk { disk.open() }
     } label: {
-      Gauge(symbol: symbol, title: title, value: value, detail: detail, alarm: alarm, open: open == metric)
-        .contentShape(Rectangle())
+      Gauge(symbol: symbol, title: title, value: value, detail: detail, tone: tone, open: open == metric)
     }
     .buttonStyle(.plain)
     .help(help)
+    .accessibilityAddTraits(open == metric ? .isSelected : [])
   }
 
   // ── Чим зайнято ────────────────────────────────────────────────────────
@@ -130,10 +145,9 @@ struct PanelContent: View {
     let format = { (value: Double) in
       share(value) < 0.01 ? "<1%" : Format.percent(share(value))
     }
-    return VStack(alignment: .leading, spacing: 10) {
-      SectionTitle(text: "Чим зайнятий процесор")
+    return Card(title: "Чим зайнятий процесор", icon: "cpu", tone: .calm) {
       if view.measuring {
-        Text("Рахує…").font(.system(size: 10)).foregroundStyle(.secondary)
+        Text("Рахує…").font(.caption).foregroundStyle(.secondary)
       } else {
         ForEach(Breakdown(work, metric: .cpu, used: snapshot.cpuTotal * Double(cores), format: format).rows) { row in
           usageRow(row.name, value: format(row.value), share: share(row.value), detail: row.detail)
@@ -146,15 +160,14 @@ struct PanelContent: View {
   private var memorySection: some View {
     let used = Double(snapshot.memUsed)
     let format = { (value: Double) in Format.bytes(UInt64(max(0, value))) }
-    return VStack(alignment: .leading, spacing: 10) {
-      SectionTitle(text: "Чим зайнята памʼять")
+    return Card(title: "Чим зайнята памʼять", icon: "memorychip", tone: .calm) {
       ForEach(Breakdown(work, metric: .memory, used: used, wired: Double(snapshot.memWired), format: format).rows) { row in
         usageRow(row.name, value: format(row.value), share: used == 0 ? 0 : row.value / used, detail: row.detail)
       }
       Text(
         "Не рахуємо, бо macOS забере за потреби: віддане застосунками \(Format.bytes(snapshot.memReusable)), кеш файлів \(Format.bytes(snapshot.memCached)). Своп \(Format.bytes(snapshot.swapUsed))"
       )
-      .font(.system(size: 10))
+      .font(.caption)
       .foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
       .help("Моніторинг системи віддане застосунками вважає зайнятим, тож його число більше")
@@ -168,7 +181,7 @@ struct PanelContent: View {
         VStack(spacing: 2) {
           RoundedRectangle(cornerRadius: 2).fill(Color.primary.opacity(0.1))
             .overlay(alignment: .bottom) {
-              RoundedRectangle(cornerRadius: 2).fill(Color.accentColor).frame(height: max(1, value * 24))
+              RoundedRectangle(cornerRadius: 2).fill(Tone.calm.color).frame(height: max(1, value * 24))
             }
             .frame(height: 24)
           Text(fast ? "P" : "E").font(.system(size: 8)).foregroundStyle(.tertiary)
@@ -181,23 +194,15 @@ struct PanelContent: View {
   // ── Зараз працює ───────────────────────────────────────────────────────
 
   private var jobsSection: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      SectionTitle(text: "Зараз працює")
-      if work.jobs.isEmpty {
-        Text("Ні викладки, ні збірок, ні тестів")
-          .font(.system(size: 12))
-          .foregroundStyle(.secondary)
-      }
+    Card(title: work.jobs.isEmpty ? "Важкого нічого не йде" : "Зараз працює", icon: work.jobs.isEmpty ? "checkmark.circle" : "hammer.fill", tone: work.jobs.isEmpty ? .good : .calm) {
+      if work.jobs.isEmpty { Text("Ні викладки, ні збірок, ні тестів").font(.callout).foregroundStyle(.secondary) }
       ForEach(work.jobs) { job in jobRow(job) }
     }
   }
 
   private func jobRow(_ job: Workload.Job) -> some View {
-    HStack(alignment: .top, spacing: 9) {
-      Image(systemName: job.kind.symbol)
-        .font(.system(size: 13))
-        .foregroundStyle(job.kind == .server ? Color.secondary : Color.accentColor)
-        .frame(width: 18, height: 16)
+    HStack(alignment: .top, spacing: 10) {
+      Badge(icon: job.kind.symbol, tone: job.kind == .server ? .quiet : .calm)
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 6) {
           titled(job.title, project: job.project, weight: .medium)
@@ -205,12 +210,12 @@ struct PanelContent: View {
           UsageText(usage: job.usage, cores: cores, measuring: view.measuring)
         }
         if let progress = job.progress { Bar(value: progress) }
-        Text(jobSubtitle(job)).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
+        Text(jobSubtitle(job)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
       }
       if job.stoppable {
         stop(job.targets, help: "Зупинити \"\(job.title)\"", simulators: job.kind == .simulator)
       } else {
-        Color.clear.frame(width: 20, height: 20)
+        Color.clear.frame(width: 24, height: 24)
           .help("Викладку зупиняють у терміналі: обірвана посередині лишає сайт наполовину оновленим")
       }
     }
@@ -219,8 +224,8 @@ struct PanelContent: View {
   /// Що робиться і для якого проєкту: з однакових "Збірка" видно, чия це.
   private func titled(_ title: String, project: String?, weight: Font.Weight) -> some View {
     HStack(spacing: 5) {
-      Text(title).font(.system(size: 12, weight: weight)).lineLimit(1).layoutPriority(1)
-      if let project { Text(project).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1) }
+      Text(title).font(.callout.weight(weight)).lineLimit(1).layoutPriority(1)
+      if let project { Text(project).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
     }
   }
 
@@ -235,16 +240,14 @@ struct PanelContent: View {
   }
 
   private var queueSection: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      SectionTitle(text: "Чекають", trailing: "\(work.queue.count)")
+    Card(title: "Чекають", icon: "hourglass", trailing: "\(work.queue.count)") {
       ForEach(work.queue) { row in
-        HStack(alignment: .top, spacing: 9) {
-          Image(systemName: row.kind.symbol).font(.system(size: 13)).foregroundStyle(.secondary)
-            .frame(width: 18, height: 16)
+        HStack(alignment: .top, spacing: 10) {
+          Badge(icon: row.kind.symbol, tone: .quiet)
           VStack(alignment: .leading, spacing: 2) {
             titled(row.title, project: row.project, weight: .regular)
             Text([row.reason, row.owner].compactMap { $0 }.joined(separator: " · "))
-              .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
+              .font(.caption).foregroundStyle(.secondary).lineLimit(2)
           }
           Spacer(minLength: 6)
           if !row.targets.isEmpty { stop(row.targets, help: "Прибрати з черги") }
@@ -259,8 +262,7 @@ struct PanelContent: View {
     let active = work.sessions.filter { $0.session.state != .idle }
     let idle = work.sessions.filter { $0.session.state == .idle }
     let total = work.sessions.reduce(UInt64(0)) { $0 + $1.usage.memory }
-    return VStack(alignment: .leading, spacing: 10) {
-      SectionTitle(text: "Сесії Claude", trailing: "\(work.sessions.count) · \(Format.bytes(total))")
+    return Card(title: "Сесії Claude", icon: "sparkles", tone: active.contains { $0.session.state == .asking } ? .notice : .good, trailing: "\(work.sessions.count) · \(Format.bytes(total))") {
       ForEach(active) { row in sessionRow(row) }
       if !idle.isEmpty {
         disclosure(
@@ -274,16 +276,15 @@ struct PanelContent: View {
   }
 
   private func sessionRow(_ row: Workload.SessionRow) -> some View {
-    HStack(alignment: .top, spacing: 9) {
+    HStack(alignment: .top, spacing: 10) {
       Button {
         monitor.focus(row)
       } label: {
-        HStack(alignment: .top, spacing: 9) {
-          Circle().fill(sessionColor(row.session.state)).frame(width: 7, height: 7)
-            .frame(width: 18, height: 16)
+        HStack(alignment: .top, spacing: 10) {
+          Badge(icon: look(row.session.state).icon, tone: look(row.session.state).tone)
           VStack(alignment: .leading, spacing: 2) {
-            Text(row.session.title).font(.system(size: 12)).lineLimit(1)
-            Text(sessionSubtitle(row.session)).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+            Text(row.session.title).font(.callout).lineLimit(1)
+            Text(sessionSubtitle(row.session)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
           }
           Spacer(minLength: 6)
           UsageText(usage: row.usage, cores: cores, measuring: view.measuring)
@@ -291,16 +292,16 @@ struct PanelContent: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .help("Відкрити вікно, де йде ця розмова")
+      .help("Відкрити розмову")
       stop([row.target], help: "Закрити сесію \"\(row.session.title)\"")
     }
   }
 
-  private func sessionColor(_ state: ClaudeSessions.State) -> Color {
+  private func look(_ state: ClaudeSessions.State) -> (icon: String, tone: Tone) {
     switch state {
-    case .working: return .green
-    case .asking: return .blue
-    case .idle: return .secondary.opacity(0.5)
+    case .asking: return ("bubble.left.fill", .notice)
+    case .working: return ("circle.dotted.circle", .good)
+    case .idle: return ("checkmark", .quiet)
     }
   }
 
@@ -309,7 +310,7 @@ struct PanelContent: View {
     let time = Format.duration(max(0, Date().timeIntervalSince(session.since)))
     switch session.state {
     case .working: return "\(project) · працює \(time)"
-    case .asking: return "\(project) · потребує відповіді \(time)"
+    case .asking: return "\(project) · чекає на тебе \(time)"
     case .idle: return "\(project) · мовчить \(time)"
     }
   }
@@ -321,27 +322,26 @@ struct PanelContent: View {
   private var optimizeSection: some View {
     let chosen = work.suggestions.filter(isChosen)
     let memory = chosen.reduce(UInt64(0)) { $0 + $1.memory }
-    return VStack(alignment: .leading, spacing: 10) {
-      SectionTitle(text: "Оптимізація")
+    return Card(title: "Оптимізація", icon: "wand.and.sparkles", tone: .calm) {
       if work.suggestions.isEmpty {
-        Text("Зайвого й завислого немає").font(.system(size: 12)).foregroundStyle(.secondary)
+        Text("Зайвого й завислого немає").font(.callout).foregroundStyle(.secondary)
       }
       ForEach(work.suggestions) { item in
         Button {
           if flipped.remove(item.id) == nil { flipped.insert(item.id) }
         } label: {
-          HStack(alignment: .top, spacing: 9) {
+          HStack(alignment: .top, spacing: 10) {
             Image(systemName: isChosen(item) ? "checkmark.circle.fill" : "circle")
               .font(.system(size: 14))
-              .foregroundStyle(isChosen(item) ? Color.accentColor : Color.secondary)
+              .foregroundStyle(isChosen(item) ? Tone.calm.color : Color.secondary)
               .frame(width: 18, height: 16)
             VStack(alignment: .leading, spacing: 2) {
-              Text(item.title).font(.system(size: 12)).lineLimit(1)
-              Text(item.reason).font(.system(size: 10)).foregroundStyle(.secondary)
+              Text(item.title).font(.callout).lineLimit(1)
+              Text(item.reason).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 6)
-            Text(Format.bytes(item.memory)).font(.system(size: 11)).monospacedDigit()
+            Text(Format.bytes(item.memory)).font(.caption).monospacedDigit()
           }
           .contentShape(Rectangle())
         }
@@ -362,7 +362,7 @@ struct PanelContent: View {
             .disabled(chosen.isEmpty || monitor.optimizing)
         }
       }
-      .font(.system(size: 11))
+      .font(.caption)
     }
   }
 
@@ -370,8 +370,7 @@ struct PanelContent: View {
 
   private var appsSection: some View {
     let limit = expanded.contains("all-apps") ? 25 : 5
-    return VStack(alignment: .leading, spacing: 8) {
-      SectionTitle(text: "Застосунки й служби")
+    return Card(title: "Застосунки й служби", icon: "square.grid.2x2.fill") {
       ForEach(work.apps.prefix(limit)) { app in
         let key = "app-\(app.name)"
         disclosure(key, title: app.name, subtitle: appSubtitle(app), usage: app.usage) {
@@ -382,8 +381,8 @@ struct PanelContent: View {
       if work.apps.count > 5 {
         Button(expanded.contains("all-apps") ? "Згорнути" : "Показати більше") { toggle("all-apps") }
           .buttonStyle(.plain)
-          .font(.system(size: 11))
-          .foregroundStyle(Color.accentColor)
+          .font(.caption)
+          .foregroundStyle(Tone.calm.color)
       }
     }
   }
@@ -402,7 +401,7 @@ struct PanelContent: View {
           Button {
             monitor.focusTab(tab)
           } label: {
-            Text(tab.title).font(.system(size: 11)).lineLimit(1)
+            Text(tab.title).font(.caption).lineLimit(1)
               .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
           }
           .buttonStyle(.plain)
@@ -412,9 +411,9 @@ struct PanelContent: View {
     } else {
       ForEach(app.members.prefix(12)) { member in
         HStack(spacing: 6) {
-          Text(member.name).font(.system(size: 11)).lineLimit(1)
+          Text(member.name).font(.caption).lineLimit(1)
           if settings.showDetails {
-            Text(String(member.pid)).font(.system(size: 10)).monospacedDigit().foregroundStyle(.tertiary)
+            Text(String(member.pid)).font(.caption).monospacedDigit().foregroundStyle(.tertiary)
           }
           Spacer(minLength: 6)
           UsageText(
@@ -430,13 +429,12 @@ struct PanelContent: View {
   // ── Деталі ─────────────────────────────────────────────────────────────
 
   private var detailsSection: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      SectionTitle(text: "Відкриті порти")
+    Card(title: "Відкриті порти", icon: "network") {
       ForEach(monitor.ports) { port in
         HStack(spacing: 6) {
-          Text(":\(String(port.port))").font(.system(size: 11)).monospacedDigit().frame(width: 52, alignment: .leading)
+          Text(":\(String(port.port))").font(.caption).monospacedDigit().frame(width: 52, alignment: .leading)
           Text([port.meaning, port.owner].compactMap { $0 }.joined(separator: " · "))
-            .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
           Spacer(minLength: 6)
           stop([.init(pid: port.pid, started: port.started)], help: "Звільнити порт \(port.port)")
         }
@@ -450,8 +448,7 @@ struct PanelContent: View {
   private var diskSection: some View {
     let used = snapshot.diskTotal - snapshot.diskFree
     let known = disk.items.reduce(UInt64(0)) { $0 + $1.bytes }
-    return VStack(alignment: .leading, spacing: 10) {
-      SectionTitle(text: "Чим зайнятий диск", trailing: "\(Format.disk(used)) з \(Format.disk(snapshot.diskTotal))")
+    return Card(title: "Чим зайнятий диск", icon: "internaldrive", tone: .calm, trailing: "\(Format.disk(used)) з \(Format.disk(snapshot.diskTotal))") {
       ForEach(disk.items) { item in
         Button {
           NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
@@ -473,10 +470,10 @@ struct PanelContent: View {
         } else if let date = disk.date {
           Text("Пораховано \(Format.duration(max(0, Date().timeIntervalSince(date)))) тому")
           Spacer()
-          Button("Порахувати знову") { disk.refresh() }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+          Button("Порахувати знову") { disk.refresh() }.buttonStyle(.plain).foregroundStyle(Tone.calm.color)
         }
       }
-      .font(.system(size: 10))
+      .font(.caption)
       .foregroundStyle(.secondary)
     }
   }
@@ -484,13 +481,13 @@ struct PanelContent: View {
   private func usageRow(_ name: String, value: String, share: Double, detail: String) -> some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack {
-        Text(name).font(.system(size: 12)).lineLimit(1)
+        Text(name).font(.callout).lineLimit(1)
         Spacer(minLength: 6)
-        Text(value).font(.system(size: 11)).monospacedDigit()
+        Text(value).font(.caption).monospacedDigit()
       }
       Bar(value: share)
       if !detail.isEmpty {
-        Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
+        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
       }
     }
     .contentShape(Rectangle())
@@ -499,20 +496,22 @@ struct PanelContent: View {
   // ── Підвал ─────────────────────────────────────────────────────────────
 
   private var footer: some View {
-    HStack {
-      Button("Налаштування") {
+    HStack(spacing: 8) {
+      Button { optimizing.toggle() } label: { Label(optimizing ? "Сховати" : "Оптимізувати", systemImage: "wand.and.sparkles") }
+        .help("Показати зайве й зависле і прибрати одним кліком")
+      Spacer()
+      Button {
         // Додаток без іконки в Dock сам наперед не виходить: без цього вікно відкрилось би під іншими.
         NSApp.activate()
         openSettings()
-      }
-      Spacer()
-      Button("Вийти") { NSApp.terminate(nil) }
+      } label: { Image(systemName: "gearshape") }
+        .help("Налаштування").accessibilityLabel("Налаштування")
+      Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
+        .help("Вийти з SysPulse").accessibilityLabel("Вийти з SysPulse")
     }
-    .buttonStyle(.plain)
-    .font(.system(size: 11))
-    .foregroundStyle(.secondary)
-    .padding(.horizontal, 14)
-    .padding(.vertical, 9)
+    .controlSize(.large)
+    .padding(.horizontal, 16)
+    .padding(.vertical, 12)
   }
 
   // ── Дрібне ─────────────────────────────────────────────────────────────
@@ -532,8 +531,8 @@ struct PanelContent: View {
         Image(systemName: expanded.contains(key) ? "chevron.down" : "chevron.right")
           .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).frame(width: 10)
         VStack(alignment: .leading, spacing: 1) {
-          Text(title).font(.system(size: 12)).lineLimit(1)
-          if let subtitle { Text(subtitle).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
+          Text(title).font(.callout).lineLimit(1)
+          if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
         }
         Spacer(minLength: 6)
         UsageText(usage: usage, cores: cores, measuring: view.measuring)
