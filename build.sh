@@ -10,7 +10,10 @@ APP="build/SysPulse.app"
 swift build -c release
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/SysPulse "$APP/Contents/MacOS/SysPulse"
+# SwiftPM записує в бінарник SDK 14.0, і macOS малює такій програмі старе сіре вікно без скла й великих заокруглень. Ставимо
+# справжній SDK, з яким зібрано, - як це робить Xcode.
+xcrun vtool -set-build-version macos 14.0 "$(xcrun --sdk macosx --show-sdk-version)" -replace \
+  -output "$APP/Contents/MacOS/SysPulse" .build/release/SysPulse 2>/dev/null
 # Іконку генерує ./icon.sh; у git лежить і скрипт, і готовий .icns.
 cp SysPulse.icns "$APP/Contents/Resources/SysPulse.icns"
 
